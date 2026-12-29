@@ -126,6 +126,13 @@
           if (stackMatches(navigation, link) || accountPages) {
             try {
               used = true;
+              var routeReporter = !accountPages && resultLink.test(link) ?
+                root.__kfcStoreRuntimeFamilyStatusV1 : null;
+              var routeStartedAt = 0;
+              if (routeReporter &&
+                  typeof routeReporter.routeBackBegin === 'function')
+                try { routeStartedAt = routeReporter.routeBackBegin(); }
+                catch (_) {}
               if (accountPages > 1) {
                 var actionExport = requireStore(486);
                 var actions = actionExport && actionExport.NavigationActions;
@@ -140,6 +147,10 @@
                     immediate: true})) === false)
                   throw new Error('account-pop-rejected');
               } else navigation.goBack();
+              if (routeStartedAt &&
+                  typeof routeReporter.routeBackDone === 'function')
+                try { routeReporter.routeBackDone(2, routeStartedAt); }
+                catch (_) {}
               if (accountPages) {
                 var observer = root.__kfcStoreLoginActionObserverV1;
                 if (observer && typeof observer.cancelFormFromBack ===

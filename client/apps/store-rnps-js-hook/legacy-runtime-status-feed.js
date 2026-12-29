@@ -40,13 +40,26 @@
           typeof full.utilityViewIds !== 'function') return null;
       var cart = full.utilityViewIds().cart;
       if (cart !== '4b464355-544c-8000-8003-4b464355544c') return null;
-      var bgs = root.KfcDynamicBgsExperience;
-      var roles = bgs && typeof bgs.roles === 'function' ? bgs.roles() : null;
-      var nav = roles && roles.roles && roles.roles.navigation;
-      if (!roles || roles.state !== 2 || !nav) return null;
-      var exports = nav.exports;
-      var service = own(exports, 'NavigationService') ||
-        own(exports, 'default');
+      // The companion keeps this navigation export pinned to the active
+      // Store loader. A public queue poll must not rescan every cached module
+      // just to decide whether Cart needs repainting.
+      var companions = root.KfcLegacyCompanions;
+      var service = companions &&
+        typeof companions.navigationService === 'function' ?
+          companions.navigationService() : undefined;
+      if (service === null) return null; // Active pin failed validation.
+      if (service === undefined) {
+        // Other Store families and an unfinished companion keep the original
+        // dynamic lookup until a navigation pin is available.
+        var bgs = root.KfcDynamicBgsExperience;
+        var roles = bgs && typeof bgs.roles === 'function' ? bgs.roles() : null;
+        var nav = roles && roles.roles && roles.roles.navigation;
+        if (!roles || roles.state !== 2 || !nav) return null;
+        var exports = nav.exports;
+        service = own(exports, 'NavigationService') ||
+          own(exports, 'default');
+      }
+      if (!service) return null;
       var currentRoute = own(service, 'getCurrentRoute');
       var navigatorRef = own(service, 'navigatorRef');
       if (typeof currentRoute !== 'function' || !navigatorRef) return null;

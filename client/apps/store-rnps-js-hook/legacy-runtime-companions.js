@@ -297,11 +297,17 @@
     if (!bgsViewInstalled && typeof own(prototype, 'getView') === 'function')
       bgsViewInstalled = replace(prototype, 'getView', function (prior) {
         return function () {
+          var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+          var startedAt = reporter &&
+            typeof reporter.routeViewReady === 'function' ? Date.now() : 0;
           graph.bgsViewCalls = bump(graph.bgsViewCalls);
           try {
             return observe(Reflect.apply(prior, this, arguments),
               function (view) {
                 graph.bgsViewChildren = count(view && view.children);
+                if (startedAt) try {
+                  reporter.routeViewReady(startedAt);
+                } catch (_) {}
               }, function () {
                 graph.bgsViewErrors = bump(graph.bgsViewErrors);
               });
@@ -338,11 +344,17 @@
     });
     var sceneOk = replace(found, 'getScene', function (prior) {
       return function () {
+        var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+        var startedAt = reporter &&
+          typeof reporter.routeSceneReady === 'function' ? Date.now() : 0;
         graph.managerSceneCalls = bump(graph.managerSceneCalls);
         try {
           return observe(Reflect.apply(prior, this, arguments),
             function (scene) {
               graph.managerSceneChildren = count(scene && scene.children);
+              if (startedAt) try {
+                reporter.routeSceneReady(startedAt);
+              } catch (_) {}
             }, function () {
               graph.managerSceneErrors = bump(graph.managerSceneErrors);
             });
@@ -769,12 +781,22 @@
         if (arguments.length === 0 && searchBack &&
             searchBack.service === service &&
             searchBackMatches()) {
+          var routeReporter = root.__kfcStoreRuntimeFamilyStatusV1;
+          var routeStartedAt = 0;
+          if (routeReporter &&
+              typeof routeReporter.routeBackBegin === 'function')
+            try { routeStartedAt = routeReporter.routeBackBegin(); }
+            catch (_) {}
           searchBackHandled = bump(searchBackHandled);
           searchBack = null;
           searchExitPending = false;
           searchExitService = null;
           restoreLazyFactories();
           reportUtilityEvent();
+          if (routeStartedAt &&
+              typeof routeReporter.routeBackDone === 'function')
+            try { routeReporter.routeBackDone(1, routeStartedAt); }
+            catch (_) {}
           // StandaloneView itself calls navigation.goBack immediately after
           // exitApp. Suppress only this exact Search result's app exit.
           return undefined;
@@ -873,6 +895,21 @@
       own(req.m, String(pin.id)) === pin.factory &&
       own(pin.module, 'i') === pin.id &&
       own(pin.module, 'exports') === pin.exports);
+  }
+  // Read-only UI status consumers can use the navigation handle already
+  // verified by refresh(). Do not rescan the whole module cache on every
+  // status tick; privileged action paths retain their own full role check.
+  function navigationService() {
+    if (state === 0 || state === 1 || state === 2) return undefined;
+    if (state !== 3 || !req) return null;
+    if (!handlePins.navigation) return undefined;
+    var pin = handlePins.navigation;
+    if (!pin || !pinValid(pin) || pin.exports !== navigation) return null;
+    var found = own(navigation, 'NavigationService') ||
+      own(navigation, 'default');
+    return found && typeof own(found, 'navigate') === 'function' &&
+      typeof own(found, 'getCurrentRoute') === 'function' &&
+      own(found, 'navigatorRef') ? found : null;
   }
   function refresh() {
     // A later host report may rescan already cached exports after the short
@@ -1160,6 +1197,7 @@
     value: Object.freeze({armCaptured: armCaptured, refresh: refresh,
       searchRouteReady: searchRouteReady,
       navigateSearchResult: navigateSearchResult,
+      navigationService: navigationService,
       uninstall: uninstall, status: status}),
     configurable: false, writable: false
   });

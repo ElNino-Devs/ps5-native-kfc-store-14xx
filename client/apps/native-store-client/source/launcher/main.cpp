@@ -53,6 +53,8 @@ constexpr uintptr_t kMaxShellElfBytes = 64u * 1024u * 1024u;
 constexpr const char *kStateDir = "/system_tmp/HomebrewTab";
 constexpr const char *kRuntimeDir = "/data/HomebrewTabRuntime";
 constexpr const char *kLoadedPid = "/data/HomebrewTabRuntime/loaded.pid";
+constexpr const char *kLauncherStage =
+    "/data/HomebrewTabRuntime/launcher-stage.txt";
 constexpr const char *kAttemptPid = "/system_tmp/HomebrewTab/attempt.pid";
 constexpr const char *kInjectLock = "/system_tmp/HomebrewTab/inject.lock";
 constexpr const char *kDisabledFlag = "/data/HomebrewTab/disabled";
@@ -102,6 +104,31 @@ bool write_attempt_marker(pid_t pid, uint64_t generation) {
     return false;
   }
   return true;
+}
+
+// Best-effort, bounded launcher trace. The attempt marker still controls
+// injection safety; this file only distinguishes an injector failure from a
+// ShellUI hook that started but did not become ready.
+void write_launcher_stage(const char *phase, pid_t shell_pid,
+                          uint64_t generation, bool broker = false,
+                          int error = 0) {
+  char temp[] = "/data/HomebrewTabRuntime/launcher-stage.XXXXXX";
+  const int fd = mkstemp(temp);
+  if (fd < 0)
+    return;
+  char report[256];
+  const int length = std::snprintf(
+      report, sizeof(report),
+      "version=1\nlauncher_pid=%ld\nshellui_pid=%ld\n"
+      "shellui_generation=%llu\nphase=%s\nbroker=%u\nerror=%d\n",
+      static_cast<long>(getpid()), static_cast<long>(shell_pid),
+      static_cast<unsigned long long>(generation), phase, broker ? 1u : 0u,
+      error);
+  const bool written = length > 0 && length < static_cast<int>(sizeof(report)) &&
+                       write(fd, report, static_cast<size_t>(length)) == length;
+  const bool closed = close(fd) == 0;
+  if (!written || !closed || rename(temp, kLauncherStage) != 0)
+    (void)unlink(temp);
 }
 
 bool same_shell(pid_t pid, uint64_t generation) {
@@ -397,6 +424,7 @@ int main() {
     close(lock_fd);
     return 1;
   }
+  write_launcher_stage("target_found", shell_pid, generation);
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \
     ((defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
      (defined(HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT) && HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT))
@@ -418,6 +446,7 @@ int main() {
 #endif
   if (marker_matches(kLoadedPid, shell_pid, generation)) {
     LOG_INFO("HomebrewTabShell is already loaded in pid=%d", shell_pid);
+    write_launcher_stage("already_ready", shell_pid, generation);
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \
     ((defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
      (defined(HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT) && HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT))
@@ -427,6 +456,7 @@ int main() {
     return 0;
   }
   if (!wait_for_shellui_libraries(shell_pid, generation)) {
+    write_launcher_stage("libraries_unavailable", shell_pid, generation);
     LOG_ERROR("SceShellUI pid=%d did not reach the library readiness gate",
               shell_pid);
     close(lock_fd);
@@ -436,10 +466,12 @@ int main() {
   if (live_broker)
     LOG_INFO("Live KFCHen broker verified; ShellUI stability gate satisfied");
   if (!live_broker && !observe_stable_shellui(shell_pid, generation)) {
+    write_launcher_stage("shell_unstable", shell_pid, generation);
     LOG_ERROR("SceShellUI pid=%d was not stable for 10 seconds", shell_pid);
     close(lock_fd);
     return 1;
   }
+  write_launcher_stage("shell_ready", shell_pid, generation, live_broker);
 #if (!defined(HBT_STORE_DIAGNOSTIC_ONLY) || !HBT_STORE_DIAGNOSTIC_ONLY) && \
     (defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
     (defined(HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT) && HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT)
@@ -449,6 +481,7 @@ int main() {
   capture_installed_rnps();
 #endif
   if (!same_shell(shell_pid, generation)) {
+    write_launcher_stage("shell_changed", shell_pid, generation, live_broker);
     LOG_ERROR("SceShellUI changed while waiting; injection skipped");
     close(lock_fd);
     return 1;
@@ -456,34 +489,44 @@ int main() {
   // A prior attempt may have loaded the module but failed before its ready
   // marker. Do not risk injecting a second copy into the same process.
   if (marker_matches(kAttemptPid, shell_pid, generation)) {
+    write_launcher_stage("prior_attempt", shell_pid, generation, live_broker);
     LOG_ERROR("Previous injection is unconfirmed for this ShellUI generation");
     close(lock_fd);
     return 1;
   }
   if (!write_attempt_marker(shell_pid, generation)) {
+    write_launcher_stage("attempt_marker_failed", shell_pid, generation,
+                         live_broker, errno);
     LOG_ERROR("Could not persist the injection attempt marker");
     close(lock_fd);
     return 1;
   }
+  write_launcher_stage("injecting", shell_pid, generation, live_broker);
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
            shell_size, shell_pid);
   if (!inject_elf(shell_pid,
                   const_cast<unsigned char *>(homebrew_tab_shell_elf_start))) {
+    write_launcher_stage("inject_failed", shell_pid, generation, live_broker,
+                         errno);
     LOG_ERROR("HomebrewTabShell injection failed");
     close(lock_fd);
     return 1;
   }
+  write_launcher_stage("inject_returned", shell_pid, generation, live_broker);
 
   // The ShellUI component writes this marker only after its hooks commit.
   // An injection that merely returned from ptrace is not considered ready.
   for (int attempt = 0; attempt < 40; ++attempt) {
     if (!same_shell(shell_pid, generation)) {
+      write_launcher_stage("shell_restarted", shell_pid, generation,
+                           live_broker);
       LOG_ERROR("SceShellUI restarted before HomebrewTabShell became ready");
       close(lock_fd);
       return 1;
     }
     if (marker_matches(kLoadedPid, shell_pid, generation)) {
+      write_launcher_stage("ready", shell_pid, generation, live_broker);
       LOG_INFO("HomebrewTabShell ready in SceShellUI pid=%d", shell_pid);
 #if defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY
       capture_installed_rnps();
@@ -493,6 +536,7 @@ int main() {
     }
     usleep(250000);
   }
+  write_launcher_stage("ready_timeout", shell_pid, generation, live_broker);
   LOG_ERROR("HomebrewTabShell did not report ready within 10 seconds");
   close(lock_fd);
   return 1;

@@ -65,12 +65,12 @@ assert.equal(timers.length, 6);
 assert.deepEqual(timers.map(item => item.delay),
   [100, 1500, 4000, 12000, 24000, 45000]);
 root.__kfcStoreRuntimeFamilyStatusV1.emit();
-assert.equal(lines.length, 4);
+assert.equal(lines.length, 5);
 // A natural Store entry may replace console.log with a no-op. The status
 // module must keep the pre-entry bridge for its delayed report.
 root.console.log = () => {};
 timers[0].callback();
-assert.equal(lines.length, 8);
+assert.equal(lines.length, 10);
 assert.equal(root.__kfcStoreRuntimeFamilyStatusV1.status().samples, 2);
 const fields = lines[0].split('|');
 assert.equal(fields[0], 'kfcfam2');
@@ -96,14 +96,16 @@ assert.deepEqual(install.slice(1), ['159', '12', '1', '0', '3', '2',
   '0', '1', '0', '2', '1', '1', '1', '1', '0']);
 assert.deepEqual(lines[3].split('|'),
   ['kfcnh1', '1', '4', '0', '1', '2', '1', '3', '1', '1']);
+assert.deepEqual(lines[4].split('|'),
+  ['kfcrtl1', '0', '0', '0', '0', '0', '0', '0', '0']);
 root.__kfcStoreRuntimeFamilyStatusV1.action();
 assert.equal(timers.length, 7);
 timers[6].callback();
-assert.equal(lines.length, 10);
-assert.equal(lines[8], lines[1], 'post-startup action uses retained log');
-assert.equal(lines[9], lines[2], 'post-startup install status uses retained log');
+assert.equal(lines.length, 12);
+assert.equal(lines[10], lines[1], 'post-startup action uses retained log');
+assert.equal(lines[11], lines[2], 'post-startup install status uses retained log');
 root.__kfcStoreRuntimeFamilyStatusV1.nativeHandoff();
-assert.equal(lines[10], lines[3], 'native handoff uses retained log');
+assert.equal(lines[12], lines[3], 'native handoff uses retained log');
 root.__kfcStoreRuntimeFamilyStatusV1.stop();
 assert.deepEqual(stopped, [1, 2, 3, 4, 5, 6]);
 console.log('runtime family status: ok');

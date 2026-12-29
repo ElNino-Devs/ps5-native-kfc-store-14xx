@@ -699,6 +699,12 @@ std::atomic<unsigned> g_runtime_family_eval_code{0};
 std::atomic<unsigned> g_runtime_family_stages_expected{0};
 std::atomic<unsigned> g_runtime_family_stages_applied{0};
 std::atomic<unsigned> g_runtime_family_projection_eval_ms{0};
+std::atomic<unsigned> g_runtime_family_module_eval_ms{0};
+std::atomic<unsigned> g_runtime_family_pre_original_ms{0};
+std::atomic<unsigned> g_runtime_family_original_bundle_ms{0};
+std::atomic<unsigned> g_runtime_family_post_original_ms{0};
+std::atomic<unsigned> g_runtime_family_total_prelude_ms{0};
+std::atomic<bool> g_runtime_family_first_prelude_complete{false};
 std::atomic<unsigned> g_runtime_family_revision{0};
 std::atomic<unsigned> g_runtime_family_preflight_bundle{0};
 std::atomic<unsigned> g_runtime_family_preflight_live{0};
@@ -737,6 +743,10 @@ std::array<std::atomic<std::uint32_t>,
            homebrew_tab::kRuntimeFamilyActionFields>
     g_runtime_family_action_values{};
 std::atomic<unsigned> g_runtime_family_action_revision{0};
+std::array<std::atomic<std::uint32_t>,
+           homebrew_tab::kRuntimeFamilyRouteLatencyFields>
+    g_runtime_family_route_latency_values{};
+std::atomic<unsigned> g_runtime_family_route_latency_revision{0};
 std::array<std::atomic<std::uint32_t>,
            homebrew_tab::kRuntimeFamilyInstallFields>
     g_runtime_family_install_values{};
@@ -1901,6 +1911,19 @@ void console_log_hook(MonoString *message, int level, void *a, void *b) {
           g_runtime_family_action_values[i].store(
               parsed[i], std::memory_order_relaxed);
         g_runtime_family_action_revision.fetch_add(
+            1, std::memory_order_release);
+        return;
+      }
+    }
+    if (length >= 23 && length <= 80) {
+      std::array<std::uint32_t,
+          homebrew_tab::kRuntimeFamilyRouteLatencyFields> parsed{};
+      if (homebrew_tab::parse_runtime_family_route_latency_status(
+              g_mono.string_chars(message), length, parsed)) {
+        for (std::size_t i = 0; i < parsed.size(); ++i)
+          g_runtime_family_route_latency_values[i].store(
+              parsed[i], std::memory_order_relaxed);
+        g_runtime_family_route_latency_revision.fetch_add(
             1, std::memory_order_release);
         return;
       }
@@ -4182,7 +4205,8 @@ bool arm_ten20_native_login(MonoObject *executor) {
 // are written. Reset when the hook arms, then retain the first Store prelude
 // in the same session so a crash cannot erase its preceding checkpoint.
 void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
-                                     unsigned count = 0, bool reset = false) {
+                                     unsigned count = 0, bool reset = false,
+                                     bool failure = false) {
   static std::mutex file_mutex;
   std::lock_guard<std::mutex> lock(file_mutex);
 #if defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY
@@ -4207,7 +4231,9 @@ void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
     close(fd);
     return;
   }
-  if (!reset && file.st_size >= 8192) {
+  // Retain room for a later Store failure even if the first successful
+  // prelude filled the ordinary startup trace.
+  if (!reset && file.st_size >= (failure ? 16384 : 8192)) {
     close(fd);
     return;
   }
@@ -4525,15 +4551,19 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
   const unsigned ordinal =
       g_runtime_family_run_script_ordinal.fetch_add(
           1, std::memory_order_relaxed) + 1;
-  write_ten20_startup_breadcrumb("runscript_enter", 0, ordinal);
+  if (!g_runtime_family_first_prelude_complete.load(
+          std::memory_order_acquire))
+    write_ten20_startup_breadcrumb("runscript_enter", 0, ordinal);
 #endif
   MonoObject *exception = nullptr;
   MonoObject *name = g_mono.invoke(g_get_name, executor, nullptr, &exception);
   const std::string app =
       exception ? std::string() : utf8(reinterpret_cast<MonoString *>(name));
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-  write_ten20_startup_breadcrumb("runscript_name",
-      homebrew_tab::is_store_executor(app) ? 1u : 0u, ordinal);
+  if (!g_runtime_family_first_prelude_complete.load(
+          std::memory_order_acquire))
+    write_ten20_startup_breadcrumb("runscript_name",
+        homebrew_tab::is_store_executor(app) ? 1u : 0u, ordinal);
 #endif
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
   const bool probe_search = homebrew_tab::is_search_executor(app);
@@ -4567,10 +4597,22 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
   const bool probe_store = store_lease.active();
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   if (probe_store) {
+    const std::uint64_t prelude_started_ms = monotonic_ms();
+    const auto elapsed_ms = [](std::uint64_t start, std::uint64_t end) {
+      return start && end >= start ? static_cast<unsigned>(end - start) : 0u;
+    };
     g_runtime_family_prelude_count.fetch_add(1, std::memory_order_release);
     g_runtime_family_stages_expected.store(0, std::memory_order_release);
     g_runtime_family_stages_applied.store(0, std::memory_order_release);
     g_runtime_family_projection_eval_ms.store(0, std::memory_order_release);
+    g_runtime_family_module_eval_ms.store(0, std::memory_order_release);
+    g_runtime_family_pre_original_ms.store(0, std::memory_order_release);
+    g_runtime_family_original_bundle_ms.store(0,
+                                               std::memory_order_release);
+    g_runtime_family_post_original_ms.store(0,
+                                             std::memory_order_release);
+    g_runtime_family_total_prelude_ms.store(0,
+                                             std::memory_order_release);
     g_runtime_family_preflight_bundle.store(0, std::memory_order_relaxed);
     g_runtime_family_preflight_live.store(0, std::memory_order_relaxed);
     g_runtime_family_preflight_stages.store(0, std::memory_order_relaxed);
@@ -4595,6 +4637,8 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     for (auto &value : g_runtime_family_status_values)
       value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_family_action_values)
+      value.store(0, std::memory_order_relaxed);
+    for (auto &value : g_runtime_family_route_latency_values)
       value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_family_install_values)
       value.store(0, std::memory_order_relaxed);
@@ -4622,7 +4666,11 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
             projection_checkpoints != expected)
           return;
       }
-      write_ten20_startup_breadcrumb("runtime_family", stage, code);
+      const bool failure = stage == 90u || stage == 91u || stage == 92u;
+      if (failure || !g_runtime_family_first_prelude_complete.load(
+                         std::memory_order_acquire))
+        write_ten20_startup_breadcrumb("runtime_family", stage, code,
+                                      false, failure);
     };
     note_runtime_stage(1, bundle ? 1u : 0u);
     auto live = g_store_live_visual.startup_snapshot(monotonic_ms());
@@ -4773,6 +4821,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           "globalThis.__kfcStoreRuntimeFamilyActionCandidateV1=false;",
 #endif
           "kfc-runtime-family-visual-only.js");
+      const std::uint64_t modules_started_ms = monotonic_ms();
       eval_runtime_stage(9, kTen20NativeStockTemplateScript.c_str(),
                          "kfc-runtime-family-stock-template1.js");
       eval_runtime_stage(9, kTen20NativeStockTemplatePart2Script.c_str(),
@@ -4886,6 +4935,9 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           (void)eval_store_visual(executor, arm_public,
                                   "kfc-runtime-family-public-feed-arm.js");
       }
+      g_runtime_family_module_eval_ms.store(
+          elapsed_ms(modules_started_ms, monotonic_ms()),
+          std::memory_order_release);
       eval_runtime_stage(11,
           "if(!globalThis.KfcColdBgsSeed||"
           "!KfcColdBgsSeed.arm({activeBundle:true,"
@@ -4922,10 +4974,18 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           kStoreRuntimeFamilyCleanupScript,
           "kfc-runtime-family-failed-cleanup.js");
       write_ten20_startup_breadcrumb("runtime_cleanup",
-          static_cast<unsigned>(cleanup), failed_code);
+          static_cast<unsigned>(cleanup), failed_code, false, true);
       note_runtime_stage(90, failed_code);
     }
+    const std::uint64_t original_started_ms = monotonic_ms();
+    g_runtime_family_pre_original_ms.store(
+        elapsed_ms(prelude_started_ms, original_started_ms),
+        std::memory_order_release);
     g_script_original(executor, bundle);
+    const std::uint64_t original_finished_ms = monotonic_ms();
+    g_runtime_family_original_bundle_ms.store(
+        elapsed_ms(original_started_ms, original_finished_ms),
+        std::memory_order_release);
     note_runtime_stage(ready ? 13u : 91u, 1);
     if (ready) {
       const int finish = eval_store_visual(executor,
@@ -4973,15 +5033,28 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
 #endif
       note_runtime_stage(finish == 1 ? 14u : 92u,
                          static_cast<unsigned>(finish));
+      if (finish == 1)
+        g_runtime_family_first_prelude_complete.store(
+            true, std::memory_order_release);
       if (finish != 1) {
         const int cleanup = eval_store_visual(executor,
             kStoreRuntimeFamilyCleanupScript,
             "kfc-runtime-family-finish-cleanup.js");
         write_ten20_startup_breadcrumb("runtime_cleanup",
             static_cast<unsigned>(cleanup),
-            static_cast<unsigned>(finish));
+            static_cast<unsigned>(finish), false, true);
       }
     }
+    const std::uint64_t prelude_finished_ms = monotonic_ms();
+    g_runtime_family_post_original_ms.store(
+        elapsed_ms(original_finished_ms, prelude_finished_ms),
+        std::memory_order_release);
+    g_runtime_family_total_prelude_ms.store(
+        elapsed_ms(prelude_started_ms, prelude_finished_ms),
+        std::memory_order_release);
+    // The report writer observes this revision. Publish the final timings
+    // after the last stage marker, including when the original bundle fails.
+    g_runtime_family_revision.fetch_add(1, std::memory_order_release);
     return;
   }
 #endif
@@ -7602,6 +7675,12 @@ bool write_runtime_family_report() {
       "late_lazy_factory_calls", "search_back_handled",
       "search_back_refused"};
   static constexpr std::array<const char *,
+      homebrew_tab::kRuntimeFamilyRouteLatencyFields> route_latency_names = {
+      "route_back_count", "route_back_kind",
+      "route_back_callback_ms", "route_back_first_view_ms",
+      "route_back_first_scene_ms", "route_max_view_ms",
+      "route_max_scene_ms", "route_timing_samples"};
+  static constexpr std::array<const char *,
       homebrew_tab::kRuntimeFamilyInstallFields> install_names = {
       "install_js_navigation_mask", "install_js_arm_polls",
       "install_js_arm_accepted", "install_js_arm_rejected",
@@ -7635,6 +7714,21 @@ bool write_runtime_family_report() {
       "\nprojection_eval_ms=" +
       std::to_string(g_runtime_family_projection_eval_ms.load(
           std::memory_order_acquire)) +
+       "\nmodule_eval_ms=" +
+       std::to_string(g_runtime_family_module_eval_ms.load(
+           std::memory_order_acquire)) +
+       "\npre_original_ms=" +
+       std::to_string(g_runtime_family_pre_original_ms.load(
+           std::memory_order_acquire)) +
+       "\noriginal_bundle_ms=" +
+       std::to_string(g_runtime_family_original_bundle_ms.load(
+           std::memory_order_acquire)) +
+       "\npost_original_ms=" +
+       std::to_string(g_runtime_family_post_original_ms.load(
+           std::memory_order_acquire)) +
+       "\ntotal_prelude_ms=" +
+       std::to_string(g_runtime_family_total_prelude_ms.load(
+           std::memory_order_acquire)) +
       "\npreflight_bundle_present=" +
       std::to_string(g_runtime_family_preflight_bundle.load(
           std::memory_order_acquire)) +
@@ -7767,6 +7861,13 @@ bool write_runtime_family_report() {
     report += action_names[i];
     report += '=';
     report += std::to_string(g_runtime_family_action_values[i].load(
+        std::memory_order_acquire));
+    report += '\n';
+  }
+  for (std::size_t i = 0; i < route_latency_names.size(); ++i) {
+    report += route_latency_names[i];
+    report += '=';
+    report += std::to_string(g_runtime_family_route_latency_values[i].load(
         std::memory_order_acquire));
     report += '\n';
   }
@@ -11432,6 +11533,10 @@ void keep_alive(bool allow_store_helper = false,
     static unsigned runtime_family_action_written = ~0u;
     const unsigned runtime_family_action_revision =
         g_runtime_family_action_revision.load(std::memory_order_acquire);
+    static unsigned runtime_family_route_latency_written = ~0u;
+    const unsigned runtime_family_route_latency_revision =
+        g_runtime_family_route_latency_revision.load(
+            std::memory_order_acquire);
     static unsigned runtime_family_install_written = ~0u;
     const unsigned runtime_family_install_revision =
         g_runtime_family_install_revision.load(std::memory_order_acquire);
@@ -11443,16 +11548,22 @@ void keep_alive(bool allow_store_helper = false,
         runtime_family_revision != runtime_family_written ||
         runtime_family_search_revision != runtime_family_search_written ||
         runtime_family_action_revision != runtime_family_action_written ||
+        runtime_family_route_latency_revision !=
+            runtime_family_route_latency_written ||
         runtime_family_install_revision != runtime_family_install_written;
 #else
     const bool runtime_family_report_changed =
         runtime_family_revision != runtime_family_written ||
         runtime_family_action_revision != runtime_family_action_written ||
+        runtime_family_route_latency_revision !=
+            runtime_family_route_latency_written ||
         runtime_family_install_revision != runtime_family_install_written;
 #endif
     if (runtime_family_report_changed && write_runtime_family_report()) {
       runtime_family_written = runtime_family_revision;
       runtime_family_action_written = runtime_family_action_revision;
+      runtime_family_route_latency_written =
+          runtime_family_route_latency_revision;
       runtime_family_install_written = runtime_family_install_revision;
 #if defined(HBT_STORE_RUNTIME_FAMILY_SEARCH_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_SEARCH_CANDIDATE
       runtime_family_search_written = runtime_family_search_revision;

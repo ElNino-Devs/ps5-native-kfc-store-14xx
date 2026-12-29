@@ -13,6 +13,9 @@
 !/apps/native-store-client/tests/test_store_bundle_support_report.cpp
 !/apps/native-store-client/tests/test_bgs_generic_shape.js
 !/apps/native-store-client/tests/test_store_status_original_log.js
+!/apps/native-store-client/tests/test_store_route_latency_status.js
+!/apps/native-store-client/tests/test_store_public_feed_pinned_cart.js
+!/apps/native-store-client/tests/test_legacy_navigation_pin_fastpath.js
 !/apps/native-store-client/tests/test_kfchen_broker_client.cpp
 !/apps/native-store-client/tests/test_store_ui_update_probe.cpp
 *.pyc
