@@ -36,6 +36,19 @@ function send(res, status, value, extra = {}) {
     "Content-Length": bytes.length, "Cache-Control": "no-store", ...extra });
   res.end(bytes);
 }
+function artworkValidator(media) {
+  const { stat, full } = media;
+  const identity = [full, stat.dev, stat.ino, stat.size,
+    stat.mtimeMs, stat.ctimeMs].join("\0");
+  return `"${crypto.createHash("sha256").update(identity).digest("hex").slice(0, 32)}"`;
+}
+function artworkNotModified(header, validator) {
+  if (typeof header !== "string" || header.length > 8192) return false;
+  return header.split(",").some(item => {
+    const value = item.trim();
+    return value === "*" || value === validator || value === `W/${validator}`;
+  });
+}
 function bearer(req) {
   const match = /^Bearer ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization || "");
   return match?.[1] || "";
@@ -488,11 +501,18 @@ function createApp(config) {
       try { media = await verifyInside(ref, config.artworkDirectories); }
       catch { error("Artwork not found", 404); }
       const ext = path.extname(ref.file).toLowerCase();
+      const revalidate = ref.directory === "scanned" || ref.directory === "metadata";
+      const validator = revalidate ? artworkValidator(media) : null;
+      if (validator && artworkNotModified(req.headers["if-none-match"], validator)) {
+        res.writeHead(304, { "Cache-Control": "public, no-cache",
+          "ETag": validator });
+        return res.end();
+      }
       res.writeHead(200, { "Content-Type": ext === ".png" ? "image/png" :
         ext === ".webp" ? "image/webp" : "image/jpeg",
         "Content-Length": media.stat.size,
-        "Cache-Control": ref.directory === "scanned" || ref.directory === "metadata" ?
-          "no-store" : "public, max-age=3600" });
+        "Cache-Control": revalidate ? "public, no-cache" : "public, max-age=3600",
+        ...(validator ? { "ETag": validator } : {}) });
       return fs.createReadStream(media.full).pipe(res);
     }
     const enrichedMatch = /^\/api\/enriched-art\/([a-f0-9]{64}-(?:512x512|1920x1080)\.png)$/.exec(route);
