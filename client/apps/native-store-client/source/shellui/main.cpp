@@ -9,6 +9,7 @@
 #include "shape_probe.hpp"
 #include "store_target_retry.hpp"
 #include "kfchen_broker_client.hpp"
+#include "store_helper_start_policy.hpp"
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
 #include "executor_name_probe.hpp"
 #include "store_executor_name.hpp"
@@ -9197,8 +9198,10 @@ bool write_store_ui_update_probe_report(std::uint64_t now_ms) {
 }
 #endif
 
-void keep_alive(bool allow_store_helper = false) {
+void keep_alive(bool allow_store_helper = false,
+                bool fast_broker_helper = false) {
   (void)allow_store_helper;
+  (void)fast_broker_helper;
 #if defined(HBT_STORE_NATIVE_DYNAMIC_CANDIDATE) && HBT_STORE_NATIVE_DYNAMIC_CANDIDATE
   write_ten20_startup_breadcrumb("worker_enter");
 #endif
@@ -9216,9 +9219,11 @@ void keep_alive(bool allow_store_helper = false) {
 #endif
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
   const uint64_t helper_start_clock = allow_store_helper ? monotonic_ms() : 0;
-  const uint64_t helper_start_due_ms = helper_start_clock ?
-      helper_start_clock + 15000 : 0;
+  const uint64_t helper_start_due_ms =
+      homebrew_tab::store_helper_start_due_ms(helper_start_clock,
+                                               fast_broker_helper);
   bool helper_start_attempted = false;
+  unsigned helper_launch_attempts = 0;
   uint64_t last_account_refresh_ms = helper_start_clock;
   bool last_account_signed_in = false;
   homebrew_tab::StoreResidentResult last_account_result =
@@ -9845,6 +9850,7 @@ void keep_alive(bool allow_store_helper = false) {
       // Start the embedded helper only after both mandatory detours and the
       // marker are live. The delay lets the outer port-9021 load unwind.
       helper_start_attempted = true;
+      ++helper_launch_attempts;
       last_helper_retry_ms = account_now;
       periodic_reader.advance_generation();
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
@@ -9896,9 +9902,12 @@ void keep_alive(bool allow_store_helper = false) {
         !g_store_helper_control_ready.load(std::memory_order_acquire) &&
         account_now >= last_helper_retry_ms &&
         account_now - last_helper_retry_ms >=
-            (homebrew_tab::store_resident_helper_launch_pending() ?
-                 3000u : 15000u)) {
+            homebrew_tab::store_helper_retry_ms(
+                fast_broker_helper,
+                homebrew_tab::store_resident_helper_launch_pending(),
+                helper_launch_attempts)) {
       last_helper_retry_ms = account_now;
+      ++helper_launch_attempts;
       periodic_reader.advance_generation();
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
       direct_install.invalidate_account_snapshot();
@@ -10071,6 +10080,7 @@ void keep_alive(bool allow_store_helper = false) {
           (void)sceNetCtlInit();
           (void)sceNetInit();
           helper_start_attempted = true;
+          ++helper_launch_attempts;
           g_store_helper_launch_attempted.store(true,
                                                  std::memory_order_release);
           periodic_reader.advance_generation();
@@ -11922,6 +11932,6 @@ int main() {
         "KFC Store: KFCHen hooks attached." :
         "KFC Store: Payload loaded; Store hook armed.");
 #endif
-  keep_alive(marker_published);
+  keep_alive(marker_published, kfchen_broker_mode);
   return 0;
 }

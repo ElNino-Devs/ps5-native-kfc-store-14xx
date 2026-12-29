@@ -10,6 +10,7 @@
 #include <ps5/kernel.h>
 
 #include "../shellui/store_firmware_route.hpp"
+#include "kfchen_broker_fast_path.hpp"
 
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \
     ((defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
@@ -31,6 +32,7 @@ extern "C" {
 #include <fcntl.h>
 #include <cstdio>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -139,6 +141,42 @@ bool observe_stable_shellui(pid_t pid, uint64_t generation) {
   }
   return same_shell(pid, generation) &&
          get_module_handle(pid, "libmonosgen-2.0.sprx") > 0;
+}
+
+bool live_kfchen_broker(pid_t pid, uint64_t shell_generation) {
+  const int fd = open(KFCHEN_HOOK_BROKER_PATH, O_RDWR | O_NOFOLLOW);
+  if (fd < 0) return false;
+  struct stat file{};
+  const bool file_ok = fstat(fd, &file) == 0 && S_ISREG(file.st_mode) &&
+      file.st_size == KFCHEN_HOOK_BROKER_PAGE_SIZE;
+  void *mapped = file_ok ? mmap(nullptr, KFCHEN_HOOK_BROKER_PAGE_SIZE,
+                                PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+                         : MAP_FAILED;
+  close(fd);
+  if (mapped == MAP_FAILED) return false;
+  const auto target_matches = [pid](uint64_t method, uint64_t detour) {
+    if (!method || !detour) return false;
+    const int method_protection = kernel_get_vmem_protection(pid, method, 1);
+    const int detour_protection = kernel_get_vmem_protection(pid, detour, 1);
+    if (method_protection < 0 || detour_protection < 0 ||
+        (method_protection & PROT_EXEC) == 0 ||
+        (detour_protection & PROT_EXEC) == 0)
+      return false;
+    uint8_t code[16]{};
+    return kernel_proc_copyout(pid, method, code, sizeof(code)) == 0 &&
+        homebrew_tab::kfchen_jump_points_to(code, sizeof(code), detour);
+  };
+  const auto executable = [pid](uint64_t address) {
+    if (!address) return false;
+    const int protection = kernel_get_vmem_protection(pid, address, 1);
+    return protection >= 0 && (protection & PROT_EXEC) != 0;
+  };
+  const bool ready = homebrew_tab::kfchen_launcher_broker_ready(
+      static_cast<KFCHenHookBrokerV1 *>(mapped), static_cast<uint64_t>(pid),
+      target_matches, executable, [] { usleep(50000); },
+      [pid, shell_generation] { return same_shell(pid, shell_generation); });
+  munmap(mapped, KFCHEN_HOOK_BROKER_PAGE_SIZE);
+  return ready;
 }
 
 bool prepare_runtime_dir() {
@@ -394,7 +432,10 @@ int main() {
     close(lock_fd);
     return 1;
   }
-  if (!observe_stable_shellui(shell_pid, generation)) {
+  const bool live_broker = live_kfchen_broker(shell_pid, generation);
+  if (live_broker)
+    LOG_INFO("Live KFCHen broker verified; ShellUI stability gate satisfied");
+  if (!live_broker && !observe_stable_shellui(shell_pid, generation)) {
     LOG_ERROR("SceShellUI pid=%d was not stable for 10 seconds", shell_pid);
     close(lock_fd);
     return 1;
