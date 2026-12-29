@@ -16,8 +16,11 @@ namespace homebrew_tab {
 namespace {
 
 constexpr std::size_t kMaxSnapshot = 128 * 1024;
-constexpr std::size_t kRawChunk = 512;
-constexpr std::size_t kMaxEvalStage = 900;
+// Static Store modules already pass through the same EvalScript path at tens
+// of kilobytes. Keep each catalog append bounded, while avoiding hundreds of
+// synchronous calls on every Store route transition.
+constexpr std::size_t kRawChunk = 4096;
+constexpr std::size_t kMaxEvalStage = 8192;
 
 void append_hex4(std::string &out, std::uint32_t value) {
   static constexpr char hex[] = "0123456789abcdef";
@@ -198,7 +201,7 @@ StoreVisualLoad prepare_store_visual_json(
   if (!encoded.empty())
     stages.emplace_back(std::string(prefix) + '"' + encoded + "\";");
   // Rich catalog descriptions can exceed the original one-shelf transport.
-  // Each individual EvalScript call remains bounded to 900 ASCII bytes.
+  // Each individual EvalScript call remains bounded to 8192 ASCII bytes.
   if (stages.size() > 256) return StoreVisualLoad::unsafe_shape;
   install_script =
       "(function(){var a=globalThis.__kfcStoreFetchAdapterV1;"

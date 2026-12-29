@@ -698,6 +698,7 @@ std::atomic<unsigned> g_runtime_family_prelude_count{0};
 std::atomic<unsigned> g_runtime_family_eval_code{0};
 std::atomic<unsigned> g_runtime_family_stages_expected{0};
 std::atomic<unsigned> g_runtime_family_stages_applied{0};
+std::atomic<unsigned> g_runtime_family_projection_eval_ms{0};
 std::atomic<unsigned> g_runtime_family_revision{0};
 std::atomic<unsigned> g_runtime_family_preflight_bundle{0};
 std::atomic<unsigned> g_runtime_family_preflight_live{0};
@@ -4569,6 +4570,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     g_runtime_family_prelude_count.fetch_add(1, std::memory_order_release);
     g_runtime_family_stages_expected.store(0, std::memory_order_release);
     g_runtime_family_stages_applied.store(0, std::memory_order_release);
+    g_runtime_family_projection_eval_ms.store(0, std::memory_order_release);
     g_runtime_family_preflight_bundle.store(0, std::memory_order_relaxed);
     g_runtime_family_preflight_live.store(0, std::memory_order_relaxed);
     g_runtime_family_preflight_stages.store(0, std::memory_order_relaxed);
@@ -4670,6 +4672,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           std::memory_order_release);
       eval_runtime_stage(3, kStoreAdapterScript,
                          "kfc-runtime-family-adapter.js");
+      const std::uint64_t projection_started_ms = monotonic_ms();
       unsigned applied = 0;
       for (const auto &stage : live->stage_scripts) {
         if (!ready) break;
@@ -4679,6 +4682,13 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
       }
       g_runtime_family_stages_applied.store(applied,
                                            std::memory_order_release);
+      const std::uint64_t projection_finished_ms = monotonic_ms();
+      if (projection_started_ms &&
+          projection_finished_ms >= projection_started_ms)
+        g_runtime_family_projection_eval_ms.store(
+            static_cast<unsigned>(projection_finished_ms -
+                                  projection_started_ms),
+            std::memory_order_release);
       // Keep the validated JSON until the first naturally executed native
       // facade request. The existing visual install stage deletes it too
       // early for a runtime-family handoff.
@@ -7621,6 +7631,9 @@ bool write_runtime_family_report() {
       std::to_string(g_runtime_family_stages_expected.load(
           std::memory_order_acquire)) + "\nprojection_stages_applied=" +
       std::to_string(g_runtime_family_stages_applied.load(
+          std::memory_order_acquire)) +
+      "\nprojection_eval_ms=" +
+      std::to_string(g_runtime_family_projection_eval_ms.load(
           std::memory_order_acquire)) +
       "\npreflight_bundle_present=" +
       std::to_string(g_runtime_family_preflight_bundle.load(
