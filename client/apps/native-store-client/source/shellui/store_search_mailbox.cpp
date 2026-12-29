@@ -68,8 +68,14 @@ bool StoreSearchMailbox::arm(std::string_view nonce) {
   nonce_[32] = 0;
   sequence_ = 0;
   has_pending_ = false;
+  acknowledged_ = false;
   armed_ = true;
   return true;
+}
+
+bool StoreSearchMailbox::is_armed(std::string_view nonce) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return armed_ && nonce == std::string_view(nonce_, 32);
 }
 
 bool StoreSearchMailbox::publish(std::string &query) {
@@ -78,12 +84,13 @@ bool StoreSearchMailbox::publish(std::string &query) {
     return false;
   }
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!armed_ || has_pending_ || sequence_ == UINT32_MAX) {
+  if (!armed_ || has_pending_ || acknowledged_ || sequence_ != 0) {
     scrub(query);
     return false;
   }
   pending_.swap(query);
   scrub(query);
+  ++sequence_;
   has_pending_ = true;
   return true;
 }
@@ -98,15 +105,35 @@ std::optional<std::string> StoreSearchMailbox::take_json(
   std::lock_guard<std::mutex> lock(mutex_);
   if (!armed_ || nonce != std::string_view(nonce_, 32) || !has_pending_)
     return std::nullopt;
-  ++sequence_;
   std::string json = "{\"v\":1,\"nonce\":\"";
   json.append(nonce_);
   json += "\",\"seq\":" + std::to_string(sequence_) + ",\"query\":";
   json += json_string(pending_);
   json.push_back('}');
+  return json;
+}
+
+bool StoreSearchMailbox::acknowledge(std::uint32_t request_tag,
+                                     std::uint32_t sequence) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!armed_ || !has_pending_ || !sequence || sequence != sequence_)
+    return false;
+  std::uint32_t expected_tag = 0;
+  for (std::size_t i = 24; i < 32; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(nonce_[i]);
+    expected_tag = (expected_tag << 4) |
+        (ch <= '9' ? ch - '0' : ch - 'a' + 10);
+  }
+  if (request_tag != expected_tag) return false;
   scrub(pending_);
   has_pending_ = false;
-  return json;
+  acknowledged_ = true;
+  return true;
+}
+
+bool StoreSearchMailbox::acknowledged() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return armed_ && acknowledged_;
 }
 
 void StoreSearchMailbox::clear_response(std::string &response) {
@@ -119,6 +146,7 @@ void StoreSearchMailbox::disarm() {
   scrub(nonce_, sizeof(nonce_));
   sequence_ = 0;
   has_pending_ = false;
+  acknowledged_ = false;
   armed_ = false;
 }
 

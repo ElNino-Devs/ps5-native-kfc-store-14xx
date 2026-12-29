@@ -2713,6 +2713,9 @@ void console_log_hook(MonoString *message, int level, void *a, void *b) {
           homebrew_tab::StoreSearchMailboxStatusResult::accepted) {
         homebrew_tab::StoreSearchMailboxStatusSnapshot snapshot{};
         if (g_store_search_mailbox_status.take_latest(snapshot)) {
+          if (snapshot.phase == 5 && snapshot.submitted != 0)
+            (void)g_store_search_mailbox.acknowledge(
+                snapshot.request_tag, snapshot.last_sequence);
           g_store_search_mailbox_status_phase.store(
               snapshot.phase, std::memory_order_relaxed);
           g_store_search_mailbox_status_polls.store(
@@ -3952,7 +3955,7 @@ bool arm_ten20_native_search(MonoObject *executor, const std::string &app) {
   g_store_search_mailbox_client_arm_eval.store(mailbox_ready ? 1 : 0,
                                               std::memory_order_release);
   bool armed = false;
-  if (mailbox_ready && g_store_search_press_channel.arm(nonce)) {
+  if (mailbox_ready && g_store_search_press_channel.arm(nonce, app)) {
     char search_arm[256]{};
     const int count = std::snprintf(search_arm, sizeof(search_arm),
         "var s=globalThis.KfcTen20NativeSearch;"
@@ -4006,7 +4009,7 @@ bool arm_legacy_runtime_search(MonoObject *executor, const std::string &app) {
   g_store_search_mailbox_client_arm_eval.store(mailbox_ready ? 1 : 0,
                                                std::memory_order_release);
   bool armed = false;
-  if (mailbox_ready && g_store_search_press_channel.arm(nonce)) {
+  if (mailbox_ready && g_store_search_press_channel.arm(nonce, app)) {
     char search_arm[256]{};
     const int search_length = std::snprintf(search_arm, sizeof(search_arm),
         "var s=globalThis.KfcLegacyRuntimeSearch;"
@@ -4598,12 +4601,25 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     g_runtime_native_handoff_revision.store(0, std::memory_order_release);
     // These values describe only the current Store prelude. They do not
     // authorize Install, select a firmware, or identify a Webpack module.
-    const auto note_runtime_stage = [](unsigned stage, unsigned code) {
+    unsigned projection_checkpoints = 0;
+    const auto note_runtime_stage = [&](unsigned stage, unsigned code) {
       g_runtime_family_stage.store(stage, std::memory_order_release);
       g_runtime_family_eval_code.store(code, std::memory_order_release);
       g_runtime_family_revision.fetch_add(1, std::memory_order_release);
       if (stage == 90u || stage == 92u)
         g_store_launch_failure_pending.store(true, std::memory_order_release);
+      // Stage 4 runs once per projection chunk. Preserve every in-memory
+      // observation, but checkpoint successful chunks sparsely so route
+      // changes do not repeatedly open the diagnostics file on the JS thread.
+      if (stage == 4u && code == 1u) {
+        ++projection_checkpoints;
+        const unsigned expected = g_runtime_family_stages_expected.load(
+            std::memory_order_acquire);
+        if (projection_checkpoints != 1u &&
+            projection_checkpoints % 16u != 0u &&
+            projection_checkpoints != expected)
+          return;
+      }
       write_ten20_startup_breadcrumb("runtime_family", stage, code);
     };
     note_runtime_stage(1, bundle ? 1u : 0u);
@@ -5662,7 +5678,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
               std::memory_order_relaxed);
           const bool search_press_armed = mailbox_client_ready &&
               g_store_search_observer_eval.load(std::memory_order_relaxed) == 1 &&
-              g_store_search_press_channel.arm(nonce);
+              g_store_search_press_channel.arm(nonce, app);
           if (search_press_armed && g_store_search_diagnostic.arm(nonce)) {
             char arm[240]{};
             const int count = std::snprintf(arm, sizeof(arm),
@@ -10573,22 +10589,16 @@ void keep_alive(bool allow_store_helper = false,
         g_store_search_executor_revision.load(std::memory_order_acquire);
     std::uint32_t press_sequence = 0;
     std::string base_nonce;
+    std::string executor_name;
     if (g_store_search_press_channel.take_recent(&press_sequence,
-                                                  &base_nonce)) {
-      std::string executor_name;
-      bool exact_store = false;
-      {
-        std::lock_guard<std::mutex> lock(g_store_search_executor_mutex);
-        exact_store = g_store_search_executor_handle &&
-            homebrew_tab::is_store_executor(g_store_search_executor_name);
-        if (exact_store) executor_name = g_store_search_executor_name;
-      }
+                                                  &base_nonce,
+                                                  &executor_name)) {
       // The header Search icon can belong to an earlier, still-live Store
       // executor after a nested page launches another RunScript. The press
       // channel supplies that exact executor's nonce; the matching mailbox
       // client consumes the query in its own JS context.
-      const bool action_armed = mailbox_revision != 0 && exact_store &&
-          g_store_executor_ready.load(std::memory_order_acquire) &&
+      const bool action_armed =
+          homebrew_tab::is_store_executor(executor_name) &&
           base_nonce.size() == 32;
       std::string request_nonce = action_armed ?
           homebrew_tab::store_search_request_nonce(base_nonce,
@@ -10608,12 +10618,27 @@ void keep_alive(bool allow_store_helper = false,
         native_search.cancel();
         if (native_search.begin_after_store_search_press(
                 executor_name, true, true)) {
-          search_action_executor_name = executor_name;
-          search_request_nonce.swap(request_nonce);
-          g_store_search_mailbox_action_revision.store(
-              mailbox_revision, std::memory_order_release);
-          g_store_search_ime_open.fetch_add(1,
-                                            std::memory_order_relaxed);
+          // The Store starts polling as soon as the keyboard opens. Bind
+          // before the user types so early reads return 204, not ECONNREFUSED.
+          (void)sceNetInit();
+          if (g_store_search_mailbox.arm(request_nonce) &&
+              search_listener.start(g_store_search_mailbox, request_nonce,
+                                    monotonic_ms(), 19180)) {
+            search_action_executor_name = executor_name;
+            search_request_nonce.swap(request_nonce);
+            g_store_search_mailbox_action_revision.store(
+                mailbox_revision, std::memory_order_release);
+            g_store_search_ime_open.fetch_add(1,
+                                              std::memory_order_relaxed);
+            g_store_search_mailbox_listen_started.fetch_add(
+                1, std::memory_order_relaxed);
+          } else {
+            g_store_search_mailbox_errors.fetch_add(
+                1, std::memory_order_relaxed);
+            search_listener.stop();
+            g_store_search_mailbox.disarm();
+            native_search.cancel();
+          }
         }
       }
       if (!request_nonce.empty()) {
@@ -10627,9 +10652,8 @@ void keep_alive(bool allow_store_helper = false,
         !search_request_nonce.empty()) {
       std::string query = native_search.take_mailbox_query(
           search_action_executor_name);
-      const bool armed = !query.empty() &&
-          g_store_search_mailbox.arm(search_request_nonce);
-      const bool published = armed && g_store_search_mailbox.publish(query);
+      const bool published = !query.empty() && search_listener.active() &&
+          g_store_search_mailbox.publish(query);
       if (!query.empty()) {
         volatile char *bytes = query.data();
         for (std::size_t i = 0; i < query.size(); ++i) bytes[i] = 0;
@@ -10640,20 +10664,10 @@ void keep_alive(bool allow_store_helper = false,
                                                    std::memory_order_relaxed);
         g_store_search_delivery_attempts.fetch_add(1,
                                                     std::memory_order_relaxed);
-        (void)sceNetInit();
-        if (search_listener.start(g_store_search_mailbox,
-                                  search_request_nonce,
-                                  monotonic_ms(), 19180))
-          g_store_search_mailbox_listen_started.fetch_add(
-              1, std::memory_order_relaxed);
-        else {
-          g_store_search_mailbox_errors.fetch_add(1,
-                                                  std::memory_order_relaxed);
-          g_store_search_mailbox.disarm();
-        }
       } else {
         g_store_search_mailbox_errors.fetch_add(1,
                                                 std::memory_order_relaxed);
+        search_listener.stop();
         g_store_search_mailbox.disarm();
         native_search.cancel();
       }
@@ -10668,9 +10682,12 @@ void keep_alive(bool allow_store_helper = false,
          g_store_search_mailbox.has_pending())) {
       search_action_executor_name.clear();
       clear_search_request_nonce();
+      search_listener.stop();
       g_store_search_mailbox.disarm();
       g_store_search_revision.fetch_add(1, std::memory_order_release);
     }
+    if (search_listener.active() && g_store_search_mailbox.acknowledged())
+      search_listener.stop();
     if (search_listener.active()) {
       const auto result = search_listener.poll_once(monotonic_ms());
       if (result == homebrew_tab::StoreSearchLoopbackResult::served) {

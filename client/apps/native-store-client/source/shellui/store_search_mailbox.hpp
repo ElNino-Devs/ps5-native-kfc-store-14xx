@@ -8,18 +8,21 @@
 
 namespace homebrew_tab {
 
-// One-shot in-process transfer from native IME to a future loopback HTTP
+// Replayable in-process transfer from native IME to a loopback HTTP
 // listener. The listener must bind 127.0.0.1 only and serve the JSON returned
 // here with no cache, no logging, and a fixed wildcard CORS header.
 class StoreSearchMailbox {
 public:
   ~StoreSearchMailbox();
   bool arm(std::string_view nonce);
+  bool is_armed(std::string_view nonce) const;
   // Takes ownership of accepted text and clears the caller's string.
   bool publish(std::string &query);
   bool has_pending() const;
-  // One successful read consumes and scrubs the pending query.
+  // Reads replay the same sequence until the Store acknowledges submission.
   std::optional<std::string> take_json(std::string_view nonce);
+  bool acknowledge(std::uint32_t request_tag, std::uint32_t sequence);
+  bool acknowledged() const;
   // The future socket sender calls this immediately after the response bytes
   // have been written, including on a short write or closed connection.
   static void clear_response(std::string &response);
@@ -32,6 +35,7 @@ private:
   std::uint32_t sequence_ = 0;
   bool armed_ = false;
   bool has_pending_ = false;
+  bool acknowledged_ = false;
 };
 
 // The #524 action sequence makes each Search press a distinct one-shot URL.

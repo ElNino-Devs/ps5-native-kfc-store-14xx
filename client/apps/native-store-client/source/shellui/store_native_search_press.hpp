@@ -16,18 +16,20 @@ enum class StoreSearchPressResult { unrelated, rejected, queued };
 // query or account data; it merely authorizes opening the native keyboard.
 class StoreNativeSearchPressChannel {
 public:
-  bool arm(std::string_view nonce);
+  bool arm(std::string_view nonce, std::string_view executor_name);
   void retire(std::string_view nonce);
   StoreSearchPressResult push_message_utf16(const std::uint16_t *message,
                                             int length);
   bool take_recent(std::uint32_t *press_sequence = nullptr,
-                   std::string *base_nonce = nullptr);
+                   std::string *base_nonce = nullptr,
+                   std::string *executor_name = nullptr);
   void disarm();
 
 private:
   static constexpr std::size_t max_sessions = 64;
   struct Session {
     char nonce[33]{};
+    char executor_name[64]{};
     std::uint32_t last_sequence = 0;
     bool armed = false;
   };

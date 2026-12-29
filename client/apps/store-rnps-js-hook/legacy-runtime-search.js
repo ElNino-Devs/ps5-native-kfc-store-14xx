@@ -94,11 +94,24 @@
   function arm(options) {
     var mailbox = root.__kfcStoreSearchMailboxClientV1;
     var prior = root.__kfcStoreUtilityAdapterV1;
-    if (armed || !options || !noncePattern.test(options.nonce) ||
+    if (!options || !noncePattern.test(options.nonce) ||
         (prior && prior !== shim) || !mailbox ||
         typeof mailbox.status !== 'function' ||
-        mailbox.status().state !== 1 ||
         !root.KfcLegacyCompanions || !root.KfcFullOverlay) return false;
+    var mailboxState = mailbox.status();
+    // RunScript may rearm this Store executor while a keyboard response is
+    // still in flight. The mailbox retains that request; keep its route shim
+    // installed and accept the new nonce for the next Search press.
+    if (!mailboxState || [1, 2, 3].indexOf(mailboxState.state) === -1 ||
+        (armed && prior !== shim)) return false;
+    if (armed) {
+      if (nonce !== options.nonce) {
+        nonce = options.nonce;
+        sequence = lastPressAt = 0;
+        nativePrepared = false;
+      }
+      return true;
+    }
     nonce = options.nonce;
     sequence = lastPressAt = 0;
     root.__kfcStoreUtilityAdapterV1 = shim;

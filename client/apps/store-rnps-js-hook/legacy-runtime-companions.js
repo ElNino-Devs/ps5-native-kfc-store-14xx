@@ -939,6 +939,21 @@
     if (installed.image) refreshArt();
     return true;
   }
+  function coreRolesReady() {
+    // Product cards and their Store-owned navigation are enough to leave the
+    // global call observer. Optional Search, Cart, image, and route exports
+    // can still be discovered by the bounded unloaded-factory watcher.
+    return !!(installed.catalog && installed.product && installed.actions);
+  }
+  function finishCallObservation(why) {
+    if (state !== 1 && state !== 2) return;
+    reason = why;
+    state = 3;
+    restoreCall();
+    stopTimer();
+    armLazyFactories();
+    scheduleLateRefresh();
+  }
   function scheduleLateRefresh() {
     if (state !== 3 || !req || lateTimer !== null ||
         lateStep >= LATE_DELAYS.length ||
@@ -1019,6 +1034,10 @@
                 own(req.c, String(moduleId)) === module) {
               lazyFactoryCalls = bump(lazyFactoryCalls);
               var factoryExports = own(module, 'exports');
+              // Manager exports may arrive after the core roles. The prior
+              // global call observer handled them; preserve that coverage.
+              if (managerShape(factoryExports))
+                decorateManagerGraph(factoryExports);
               if (possibleRole(factoryExports)) refresh();
               if (searchExitPending && possibleSearchExit(factoryExports) &&
                   !armSearchBackGuard(searchExitService, true)) {
@@ -1062,6 +1081,10 @@
         options.roles.roles.bgs.moduleId) { req = null; return false; }
     state = 1;
     if (!refresh()) { req = null; return false; }
+    if (coreRolesReady()) {
+      finishCallObservation(3);
+      return true;
+    }
     originalCall = Function.prototype.call;
     callObserver = function (thisArg, module, exports, activeRequire) {
       var matched = false;
@@ -1082,11 +1105,11 @@
           searchExitPending = false;
           searchExitService = null;
         }
+        if (coreRolesReady()) finishCallObservation(3);
       }
       if (state === 2) {
         calls = bump(calls);
-        if (calls >= MAX_CALLS) { reason = 2; restoreCall(); stopTimer();
-          state = 3; armLazyFactories(); scheduleLateRefresh(); }
+        if (calls >= MAX_CALLS) finishCallObservation(2);
       }
       return result;
     };
@@ -1095,8 +1118,7 @@
       if (Function.prototype.call !== callObserver) throw Error();
       state = 2;
       timer = root.setTimeout(function () {
-        if (state === 2) { reason = 1; state = 3; restoreCall();
-          armLazyFactories(); scheduleLateRefresh(); }
+        if (state === 2) finishCallObservation(1);
         timer = null;
       }, 3000);
       return true;
