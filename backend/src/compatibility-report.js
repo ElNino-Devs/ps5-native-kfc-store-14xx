@@ -68,6 +68,11 @@ const RUNTIME_TEXT = new Set(["route"]);
 const RUNTIME_NUMBERS = new Set([
   "pid", "generation", "prelude_stage", "store_preludes", "last_eval_code",
   "projection_stages_expected", "projection_stages_applied",
+  "projection_eval_ms", "module_eval_ms", "pre_original_ms",
+  "original_bundle_ms", "post_original_ms", "total_prelude_ms",
+  "route_back_count", "route_back_kind", "route_back_callback_ms",
+  "route_back_first_view_ms", "route_back_first_scene_ms",
+  "route_max_view_ms", "route_max_scene_ms", "route_timing_samples",
   "preflight_bundle_present", "preflight_projection_present",
   "preflight_projection_stages", "preflight_category_length",
   "preflight_wait_ms", "preflight_projection_age_ms",

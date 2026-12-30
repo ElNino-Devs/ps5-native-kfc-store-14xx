@@ -14,10 +14,11 @@ struct StoreSearchMailboxStatusSnapshot {
   std::uint16_t rejected = 0;
   std::uint16_t errors = 0;
   std::uint32_t last_sequence = 0;
+  std::uint32_t request_tag = 0;
 };
 
-// Telemetry only. Call only for ConsoleLog from the exact pinned Store
-// executor. These messages never authorize a Search press or an install.
+// A matching phase-5 Store submission status acknowledges the pending query.
+// Call only for ConsoleLog from the exact Store executor.
 class StoreSearchMailboxStatusChannel {
 public:
   void arm();

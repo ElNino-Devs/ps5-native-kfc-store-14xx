@@ -105,8 +105,7 @@
         own(found, 'navigatorRef') ? found : null;
     } catch (_) { return null; }
   }
-  function route() {
-    var found = service();
+  function routeFrom(found) {
     if (!found) return null;
     try {
       var current = Reflect.apply(found.getCurrentRoute, found, []);
@@ -117,16 +116,29 @@
         null;
     } catch (_) { return null; }
   }
-  function mountedDetailProduct() {
-    var current = route();
+  function route() { return routeFrom(service()); }
+  function pinnedService() {
+    var companions = root.KfcLegacyCompanions;
+    return companions && typeof companions.navigationService === 'function' ?
+      companions.navigationService() : undefined;
+  }
+  function readOnlyRoute() {
+    var pinned = pinnedService();
+    // Cold startup and other Store families can still use discovery. A
+    // previously pinned handle that has become invalid returns null and
+    // refuses the read-only UI refresh instead of selecting another role.
+    return routeFrom(pinned === undefined ? service() : pinned);
+  }
+  function mountedDetailProduct(current) {
+    if (arguments.length === 0) current = route();
     if (!current || !detailProducts ||
         typeof current.link !== 'string') return '';
     var product = detailProducts[current.link];
     return product && allowed && allowed[product] && exactLocal(product) ?
       product : '';
   }
-  function mountedConfirmationProduct() {
-    var current = route();
+  function mountedConfirmationProduct(current) {
+    if (arguments.length === 0) current = route();
     if (!current || !confirmationProducts ||
         typeof current.link !== 'string' ||
         current.link.slice(0, 9) !== 'EMS_VIEW:') return '';
@@ -626,8 +638,12 @@
     if (accepted === 1 || previousState !== value.state ||
         accepted % 16 === 0) noteStatus();
     var affected = requested || value.productId;
-    var mounted = mountedDetailProduct();
-    var mountedConfirmation = mounted ? '' : mountedConfirmationProduct();
+    // One verified route snapshot is enough for this native status response.
+    // A second full role discovery on the same Store JS turn cannot add proof.
+    var currentRoute = readOnlyRoute();
+    var mounted = mountedDetailProduct(currentRoute);
+    var mountedConfirmation = mounted ? '' :
+      mountedConfirmationProduct(currentRoute);
     var affectedMounted = affected &&
       (mounted === affected || mountedConfirmation === affected);
     var retryMounted = retryProduct && retryProduct === mounted;
@@ -644,7 +660,7 @@
     else if (affectedMounted) refresh(affected);
     if (retryMounted && mounted !== affected && !refreshAllDetails)
       refresh(mounted);
-    if (affected && exactLocal(affected)) {
+    if (affectedMounted && exactLocal(affected)) {
       var progress = value.productId === affected &&
         ['accepted', 'transferring', 'finalizing', 'completed',
           'failed', 'uncertain'].indexOf(value.state) >= 0;
@@ -758,15 +774,9 @@
     if (root.KfcLegacyRuntimeInstall === api)
       try { delete root.KfcLegacyRuntimeInstall; } catch (_) {}
   }
-  function navigationMask() {
+  function navigationMask(found) {
     var mask = 0;
     try {
-      var bgs = root.KfcDynamicBgsExperience;
-      var roles = bgs && typeof bgs.roles === 'function' ? bgs.roles() : null;
-      var nav = roles && roles.state === 2 && roles.roles &&
-        roles.roles.navigation;
-      var exports = nav && nav.exports;
-      var found = own(exports, 'NavigationService') || own(exports, 'default');
       if (found) {
         mask |= 1;
         if (typeof own(found, 'getCurrentRoute') === 'function') mask |= 2;
@@ -791,9 +801,15 @@
     return mask;
   }
   function status() {
+    // This is diagnostic telemetry, not install authorization. Use the
+    // companion's already verified navigation pin so reporting cannot run a
+    // full module-cache classifier on the Store navigation thread.
+    var found = pinnedService();
+    if (found === undefined) found = service();
+    var current = routeFrom(found);
     return {state: stopped ? 'stopped' : readyReported ? 'ready' :
       allowed ? 'armed' : 'idle', statusNonceReady: !!statusNonce,
-      navigationMask: navigationMask(),
+      navigationMask: navigationMask(found),
       pending: !!pending, accepted: accepted, rejected: rejected,
       emitted: emitted, refreshes: refreshes, polls: polls,
       pollErrors: pollErrors, pollTimeouts: pollTimeouts,
@@ -801,7 +817,7 @@
       nativeState: nativeStatus && nativeStatus.state || '',
       nativeFresh: !!nativeStatus && lastNativeAt > 0 &&
         Date.now() >= lastNativeAt && Date.now() - lastNativeAt <= 5000,
-      mountedDetail: !!mountedDetailProduct(),
+      mountedDetail: !!mountedDetailProduct(current),
       armPolls: armPolls, armAccepted: armAccepted,
       armRejected: armRejected,
       queueLength: nativeStatus && nativeStatus.queue ?

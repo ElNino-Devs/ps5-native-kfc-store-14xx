@@ -29,8 +29,8 @@ enum class StoreSearchLoopbackRejectReason : unsigned {
   unsupported_request_method = 12,
 };
 
-// A one-query listener. It is closed by default and binds only to IPv4
-// loopback after an accepted IME query is already pending in the mailbox.
+// A one-press listener. It is closed by default and binds only to IPv4
+// loopback after the verified Store Search press, before IME completes.
 // Poll once from the native worker; never run socket I/O on the Store thread.
 class StoreSearchLoopbackListener {
 public:
@@ -61,7 +61,7 @@ private:
   StoreSearchLoopbackRejectReason last_reject_reason_ =
       StoreSearchLoopbackRejectReason::none;
   std::string response_for(std::string_view request, bool &served,
-                           bool &preflight);
+                           bool &preflight, bool &awaiting_query);
 };
 
 } // namespace homebrew_tab

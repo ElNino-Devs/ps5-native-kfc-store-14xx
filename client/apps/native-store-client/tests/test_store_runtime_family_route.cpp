@@ -81,6 +81,25 @@ int main() {
                        "|4097|11"));
   assert(!parse_action("kfcact1|-1" + action.substr(9)));
 
+  const std::string route_latency =
+      "kfcrtl1|1|1|8|311|405|114|220|3";
+  std::array<std::uint32_t,
+      homebrew_tab::kRuntimeFamilyRouteLatencyFields> route_parsed{};
+  const auto parse_route = [&](const std::string &line) {
+    std::vector<std::uint16_t> utf16(line.begin(), line.end());
+    return homebrew_tab::parse_runtime_family_route_latency_status(
+        utf16.data(), static_cast<int>(utf16.size()), route_parsed);
+  };
+  assert(parse_route(route_latency));
+  assert(route_parsed[0] == 1 && route_parsed[1] == 1 &&
+         route_parsed[2] == 8 && route_parsed[3] == 311 &&
+         route_parsed[6] == 220 && route_parsed[7] == 3);
+  assert(!parse_route(route_latency + "|0"));
+  assert(!parse_route("kfcrtl2" + route_latency.substr(7)));
+  assert(!parse_route("kfcrtl1|-1" + route_latency.substr(9)));
+  assert(!parse_route("kfcrtl1|1|3|8|311|405|114|220|3"));
+  assert(!parse_route("kfcrtl1|1|1|8|60001|405|114|220|3"));
+
   const std::string install =
       "kfcinst1|255|3|1|0|7|6|0|1|0|2|1|1|4|1|0";
   std::array<std::uint32_t,

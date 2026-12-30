@@ -224,6 +224,11 @@ test("keeps bounded runtime-family reports without claiming a fresh session", ()
     "runtime-family-visual.txt": { status: "ok", bytes: Buffer.from(
       "route=runtime_family_visual_candidate\nbootstrap_state=3\n" +
       "native_cache_notify_ready=1\nprojection_stages_applied=152\n" +
+       "projection_eval_ms=14\nmodule_eval_ms=106\n" +
+       "pre_original_ms=185\noriginal_bundle_ms=31\n" +
+       "post_original_ms=12\ntotal_prelude_ms=228\n" +
+       "route_back_count=1\nroute_back_callback_ms=4\n" +
+       "route_back_first_view_ms=312\nroute_max_scene_ms=220\n" +
       "search_js_submissions=2\ninstall_js_intents_emitted=1\n" +
       "server_origin=private-address\n") },
   } };
@@ -235,6 +240,11 @@ test("keeps bounded runtime-family reports without claiming a fresh session", ()
   assert.equal(report.support.firmware_version, "14.42");
   assert.equal(report.support.shellui_generation, "1700000000000000000");
   assert.equal(report.runtimeFamily.bootstrap_state, "3");
+  assert.equal(report.runtimeFamily.module_eval_ms, "106");
+  assert.equal(report.runtimeFamily.original_bundle_ms, "31");
+  assert.equal(report.runtimeFamily.total_prelude_ms, "228");
+  assert.equal(report.runtimeFamily.route_back_first_view_ms, "312");
+  assert.equal(report.runtimeFamily.route_max_scene_ms, "220");
   assert.equal(report.runtimeFamily.native_cache_notify_ready, "1");
   assert.equal(report.runtimeFamily.search_js_submissions, "2");
   assert.equal(report.runtimeFamily.install_js_intents_emitted, "1");

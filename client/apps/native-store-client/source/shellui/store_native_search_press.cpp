@@ -1,4 +1,5 @@
 #include "store_native_search_press.hpp"
+#include "store_executor_name.hpp"
 
 #include <cstring>
 
@@ -27,8 +28,10 @@ void scrub(char *data, std::size_t size) {
 
 } // namespace
 
-bool StoreNativeSearchPressChannel::arm(std::string_view nonce) {
-  if (nonce.size() != 32) return false;
+bool StoreNativeSearchPressChannel::arm(std::string_view nonce,
+                                        std::string_view executor_name) {
+  if (nonce.size() != 32 || !is_store_executor(executor_name) ||
+      executor_name.size() >= sizeof(Session::executor_name)) return false;
   for (unsigned char ch : nonce)
     if (!lower_hex(ch)) return false;
   std::lock_guard<std::mutex> lock(mutex_);
@@ -48,8 +51,12 @@ bool StoreNativeSearchPressChannel::arm(std::string_view nonce) {
   }
   auto &session = sessions_[selected];
   scrub(session.nonce, sizeof(session.nonce));
+  scrub(session.executor_name, sizeof(session.executor_name));
   std::memcpy(session.nonce, nonce.data(), 32);
   session.nonce[32] = 0;
+  std::memcpy(session.executor_name, executor_name.data(),
+              executor_name.size());
+  session.executor_name[executor_name.size()] = 0;
   session.last_sequence = 0;
   session.armed = true;
   next_session_ = (selected + 1) % max_sessions;
@@ -69,6 +76,7 @@ void StoreNativeSearchPressChannel::retire(std::string_view nonce) {
       observed_at_ = {};
     }
     scrub(session.nonce, sizeof(session.nonce));
+    scrub(session.executor_name, sizeof(session.executor_name));
     session.last_sequence = 0;
     session.armed = false;
     return;
@@ -115,7 +123,8 @@ StoreSearchPressResult StoreNativeSearchPressChannel::push_message_utf16(
 }
 
 bool StoreNativeSearchPressChannel::take_recent(
-    std::uint32_t *press_sequence, std::string *base_nonce) {
+    std::uint32_t *press_sequence, std::string *base_nonce,
+    std::string *executor_name) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!pending_ || pending_session_ >= max_sessions ||
       !sessions_[pending_session_].armed) return false;
@@ -127,6 +136,11 @@ bool StoreNativeSearchPressChannel::take_recent(
     base_nonce->clear();
     if (recent) base_nonce->assign(sessions_[pending_session_].nonce, 32);
   }
+  if (executor_name) {
+    executor_name->clear();
+    if (recent) executor_name->assign(
+        sessions_[pending_session_].executor_name);
+  }
   observed_at_ = {};
   pending_ = false;
   pending_session_ = max_sessions;
@@ -137,6 +151,7 @@ void StoreNativeSearchPressChannel::disarm() {
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto &session : sessions_) {
     scrub(session.nonce, sizeof(session.nonce));
+    scrub(session.executor_name, sizeof(session.executor_name));
     session.last_sequence = 0;
     session.armed = false;
   }

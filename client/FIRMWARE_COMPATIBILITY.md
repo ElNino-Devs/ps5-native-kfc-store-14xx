@@ -40,6 +40,18 @@ Other firmware versions, including 12.70, have not been validated with this
 shared ELF. The client discovers the active runtime family and bundle roles at
 run time, but an unknown Store implementation may still need a code update.
 
+### KFCHen navigation candidate
+
+A later Store ELF (SHA-256
+`4BCF91871F92861E9986FC4DBC232F4E584C3F607F37E5E07B3A2C55DDDAA876`)
+loaded through KFCHen autoload on firmware 13.20. Its Store layout, typed
+Search, Cart/Back, and game detail reached Install. The tester reported
+smoother tab and Search/Back navigation.
+This candidate pins a validated navigation export for routine read-only status
+polls; Install authorization still uses the full runtime resolver. The new ELF
+has not yet had a live regression check on 10.20 or 14.42. The table above
+describes the earlier exact shared ELF, not this candidate.
+
 ## What to collect when the Store is blank
 
 The shared runtime family development build writes bounded numeric observations

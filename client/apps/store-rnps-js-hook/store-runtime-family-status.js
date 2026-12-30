@@ -4,7 +4,14 @@
   if (!root || root.__kfcStoreRuntimeFamilyStatusV1) return;
   var timers = [];
   var actionTimer = null;
+  var routeTimer = null;
   var samples = 0;
+  // Numeric-only route timings. No route names, links, or absolute clock values
+  // cross the console bridge. This observer never changes a navigation result.
+  var route = {backCount: 0, backKind: 0, backCallbackMs: 0,
+    backFirstViewMs: 0, backFirstSceneMs: 0, maxViewMs: 0,
+    maxSceneMs: 0, samples: 0};
+  var backStartedAt = 0;
   // The Store entry can replace console.log after this prelude. Retain the
   // original bridge so delayed discovery and the post-entry sample arrive.
   var logOwner = root.console;
@@ -18,6 +25,84 @@
   }
   function nativeNumber(value) {
     return Number.isInteger(value) && value >= 0 && value <= 65535 ? value : 0;
+  }
+  function elapsed(startedAt) {
+    var difference = Date.now() - startedAt;
+    return Number.isFinite(difference) && difference >= 0 ?
+      Math.min(60000, Math.max(1, Math.floor(difference))) : 0;
+  }
+  function emitRoute() {
+    if (typeof originalLog !== 'function') return false;
+    var values = [route.backCount, route.backKind,
+      route.backCallbackMs, route.backFirstViewMs,
+      route.backFirstSceneMs, route.maxViewMs,
+      route.maxSceneMs, route.samples];
+    for (var i = 0; i < values.length; ++i)
+      values[i] = nativeNumber(values[i]);
+    try {
+      Reflect.apply(originalLog, logOwner, ['kfcrtl1|' + values.join('|')]);
+      return true;
+    } catch (_) { return false; }
+  }
+  function queueRoute() {
+    if (routeTimer !== null || route.samples >= 32 ||
+        typeof root.setTimeout !== 'function') return;
+    try {
+      routeTimer = root.setTimeout(function () {
+        routeTimer = null;
+        route.samples = Math.min(65535, route.samples + 1);
+        emitRoute();
+      }, 200);
+    } catch (_) { routeTimer = null; }
+  }
+  function routeBackBegin() {
+    backStartedAt = Date.now();
+    route.backCount = Math.min(65535, route.backCount + 1);
+    route.backKind = 0;
+    route.backCallbackMs = 0;
+    route.backFirstViewMs = 0;
+    route.backFirstSceneMs = 0;
+    return backStartedAt;
+  }
+  function routeBackDone(kind, startedAt) {
+    if (startedAt !== backStartedAt || (kind !== 1 && kind !== 2)) return;
+    route.backKind = kind; // 1 legacy exit cleanup; 2 direct goBack callback.
+    route.backCallbackMs = elapsed(startedAt);
+    queueRoute();
+  }
+  function routeViewReady(startedAt) {
+    var duration = elapsed(startedAt);
+    if (!duration) return;
+    var backAge = backStartedAt ? elapsed(backStartedAt) : 0;
+    if (backAge > 15000) backStartedAt = 0;
+    var returning = !!backStartedAt;
+    var changed = duration > route.maxViewMs;
+    if (changed) route.maxViewMs = duration;
+    if (returning && startedAt >= backStartedAt &&
+        !route.backFirstViewMs) {
+      route.backFirstViewMs = backAge;
+      changed = true;
+    }
+    if (route.backFirstViewMs && route.backFirstSceneMs)
+      backStartedAt = 0;
+    if (changed && (returning || duration >= 250)) queueRoute();
+  }
+  function routeSceneReady(startedAt) {
+    var duration = elapsed(startedAt);
+    if (!duration) return;
+    var backAge = backStartedAt ? elapsed(backStartedAt) : 0;
+    if (backAge > 15000) backStartedAt = 0;
+    var returning = !!backStartedAt;
+    var changed = duration > route.maxSceneMs;
+    if (changed) route.maxSceneMs = duration;
+    if (returning && startedAt >= backStartedAt &&
+        !route.backFirstSceneMs) {
+      route.backFirstSceneMs = backAge;
+      changed = true;
+    }
+    if (route.backFirstViewMs && route.backFirstSceneMs)
+      backStartedAt = 0;
+    if (changed && (returning || duration >= 250)) queueRoute();
   }
   function emitNativeHandoff() {
     if (typeof originalLog !== 'function') return false;
@@ -133,6 +218,7 @@
       emitActions();
       emitInstall();
       emitNativeHandoff();
+      emitRoute();
       ++samples;
       return true;
     }
@@ -147,11 +233,17 @@
       try { root.clearTimeout(actionTimer); } catch (_) {}
       actionTimer = null;
     }
+    if (routeTimer !== null) {
+      try { root.clearTimeout(routeTimer); } catch (_) {}
+      routeTimer = null;
+    }
   }
   if (typeof root.setTimeout !== 'function') throw new Error('status-timer');
   Object.defineProperty(root, '__kfcStoreRuntimeFamilyStatusV1', {
     value: Object.freeze({emit: emit, action: action, stop: stop,
-      nativeHandoff: emitNativeHandoff,
+      nativeHandoff: emitNativeHandoff, routeBackBegin: routeBackBegin,
+      routeBackDone: routeBackDone, routeViewReady: routeViewReady,
+      routeSceneReady: routeSceneReady,
       status: function () { return {samples: samples}; }}),
     configurable: true, writable: false
   });

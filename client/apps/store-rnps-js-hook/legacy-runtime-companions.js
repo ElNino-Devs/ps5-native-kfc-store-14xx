@@ -297,11 +297,17 @@
     if (!bgsViewInstalled && typeof own(prototype, 'getView') === 'function')
       bgsViewInstalled = replace(prototype, 'getView', function (prior) {
         return function () {
+          var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+          var startedAt = reporter &&
+            typeof reporter.routeViewReady === 'function' ? Date.now() : 0;
           graph.bgsViewCalls = bump(graph.bgsViewCalls);
           try {
             return observe(Reflect.apply(prior, this, arguments),
               function (view) {
                 graph.bgsViewChildren = count(view && view.children);
+                if (startedAt) try {
+                  reporter.routeViewReady(startedAt);
+                } catch (_) {}
               }, function () {
                 graph.bgsViewErrors = bump(graph.bgsViewErrors);
               });
@@ -338,11 +344,17 @@
     });
     var sceneOk = replace(found, 'getScene', function (prior) {
       return function () {
+        var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+        var startedAt = reporter &&
+          typeof reporter.routeSceneReady === 'function' ? Date.now() : 0;
         graph.managerSceneCalls = bump(graph.managerSceneCalls);
         try {
           return observe(Reflect.apply(prior, this, arguments),
             function (scene) {
               graph.managerSceneChildren = count(scene && scene.children);
+              if (startedAt) try {
+                reporter.routeSceneReady(startedAt);
+              } catch (_) {}
             }, function () {
               graph.managerSceneErrors = bump(graph.managerSceneErrors);
             });
@@ -769,12 +781,22 @@
         if (arguments.length === 0 && searchBack &&
             searchBack.service === service &&
             searchBackMatches()) {
+          var routeReporter = root.__kfcStoreRuntimeFamilyStatusV1;
+          var routeStartedAt = 0;
+          if (routeReporter &&
+              typeof routeReporter.routeBackBegin === 'function')
+            try { routeStartedAt = routeReporter.routeBackBegin(); }
+            catch (_) {}
           searchBackHandled = bump(searchBackHandled);
           searchBack = null;
           searchExitPending = false;
           searchExitService = null;
           restoreLazyFactories();
           reportUtilityEvent();
+          if (routeStartedAt &&
+              typeof routeReporter.routeBackDone === 'function')
+            try { routeReporter.routeBackDone(1, routeStartedAt); }
+            catch (_) {}
           // StandaloneView itself calls navigation.goBack immediately after
           // exitApp. Suppress only this exact Search result's app exit.
           return undefined;
@@ -874,6 +896,21 @@
       own(pin.module, 'i') === pin.id &&
       own(pin.module, 'exports') === pin.exports);
   }
+  // Read-only UI status consumers can use the navigation handle already
+  // verified by refresh(). Do not rescan the whole module cache on every
+  // status tick; privileged action paths retain their own full role check.
+  function navigationService() {
+    if (state === 0 || state === 1 || state === 2) return undefined;
+    if (state !== 3 || !req) return null;
+    if (!handlePins.navigation) return undefined;
+    var pin = handlePins.navigation;
+    if (!pin || !pinValid(pin) || pin.exports !== navigation) return null;
+    var found = own(navigation, 'NavigationService') ||
+      own(navigation, 'default');
+    return found && typeof own(found, 'navigate') === 'function' &&
+      typeof own(found, 'getCurrentRoute') === 'function' &&
+      own(found, 'navigatorRef') ? found : null;
+  }
   function refresh() {
     // A later host report may rescan already cached exports after the short
     // factory observer expires. It still never invokes an unloaded module.
@@ -938,6 +975,21 @@
     }
     if (installed.image) refreshArt();
     return true;
+  }
+  function coreRolesReady() {
+    // Product cards and their Store-owned navigation are enough to leave the
+    // global call observer. Optional Search, Cart, image, and route exports
+    // can still be discovered by the bounded unloaded-factory watcher.
+    return !!(installed.catalog && installed.product && installed.actions);
+  }
+  function finishCallObservation(why) {
+    if (state !== 1 && state !== 2) return;
+    reason = why;
+    state = 3;
+    restoreCall();
+    stopTimer();
+    armLazyFactories();
+    scheduleLateRefresh();
   }
   function scheduleLateRefresh() {
     if (state !== 3 || !req || lateTimer !== null ||
@@ -1019,6 +1071,10 @@
                 own(req.c, String(moduleId)) === module) {
               lazyFactoryCalls = bump(lazyFactoryCalls);
               var factoryExports = own(module, 'exports');
+              // Manager exports may arrive after the core roles. The prior
+              // global call observer handled them; preserve that coverage.
+              if (managerShape(factoryExports))
+                decorateManagerGraph(factoryExports);
               if (possibleRole(factoryExports)) refresh();
               if (searchExitPending && possibleSearchExit(factoryExports) &&
                   !armSearchBackGuard(searchExitService, true)) {
@@ -1062,6 +1118,10 @@
         options.roles.roles.bgs.moduleId) { req = null; return false; }
     state = 1;
     if (!refresh()) { req = null; return false; }
+    if (coreRolesReady()) {
+      finishCallObservation(3);
+      return true;
+    }
     originalCall = Function.prototype.call;
     callObserver = function (thisArg, module, exports, activeRequire) {
       var matched = false;
@@ -1082,11 +1142,11 @@
           searchExitPending = false;
           searchExitService = null;
         }
+        if (coreRolesReady()) finishCallObservation(3);
       }
       if (state === 2) {
         calls = bump(calls);
-        if (calls >= MAX_CALLS) { reason = 2; restoreCall(); stopTimer();
-          state = 3; armLazyFactories(); scheduleLateRefresh(); }
+        if (calls >= MAX_CALLS) finishCallObservation(2);
       }
       return result;
     };
@@ -1095,8 +1155,7 @@
       if (Function.prototype.call !== callObserver) throw Error();
       state = 2;
       timer = root.setTimeout(function () {
-        if (state === 2) { reason = 1; state = 3; restoreCall();
-          armLazyFactories(); scheduleLateRefresh(); }
+        if (state === 2) finishCallObservation(1);
         timer = null;
       }, 3000);
       return true;
@@ -1138,6 +1197,7 @@
     value: Object.freeze({armCaptured: armCaptured, refresh: refresh,
       searchRouteReady: searchRouteReady,
       navigateSearchResult: navigateSearchResult,
+      navigationService: navigationService,
       uninstall: uninstall, status: status}),
     configurable: false, writable: false
   });

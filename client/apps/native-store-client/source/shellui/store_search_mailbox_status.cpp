@@ -3,8 +3,8 @@
 namespace homebrew_tab {
 namespace {
 constexpr char prefix[] = "kfcsm1|";
-constexpr int length_expected = 37;
-constexpr int widths[] = {1, 4, 4, 4, 4, 8};
+constexpr int length_expected = 46;
+constexpr int widths[] = {1, 4, 4, 4, 4, 8, 8};
 
 int hex_digit(std::uint16_t value) {
   if (value >= '0' && value <= '9') return value - '0';
@@ -28,15 +28,15 @@ StoreSearchMailboxStatusChannel::push_message_utf16(
     if (message[i] != static_cast<std::uint16_t>(prefix[i]))
       return StoreSearchMailboxStatusResult::unrelated;
   if (length != length_expected) return StoreSearchMailboxStatusResult::rejected;
-  std::uint32_t fields[6]{};
+  std::uint32_t fields[7]{};
   int offset = 7;
-  for (int field = 0; field < 6; ++field) {
+  for (int field = 0; field < 7; ++field) {
     for (int i = 0; i < widths[field]; ++i) {
       const int digit = hex_digit(message[offset++]);
       if (digit < 0) return StoreSearchMailboxStatusResult::rejected;
       fields[field] = (fields[field] << 4) | static_cast<std::uint32_t>(digit);
     }
-    if (field < 5 && message[offset++] != '|')
+    if (field < 6 && message[offset++] != '|')
       return StoreSearchMailboxStatusResult::rejected;
   }
   if (offset != length_expected || fields[0] > 5)
@@ -47,7 +47,7 @@ StoreSearchMailboxStatusChannel::push_message_utf16(
              static_cast<std::uint16_t>(fields[1]),
              static_cast<std::uint16_t>(fields[2]),
              static_cast<std::uint16_t>(fields[3]),
-             static_cast<std::uint16_t>(fields[4]), fields[5]};
+             static_cast<std::uint16_t>(fields[4]), fields[5], fields[6]};
   has_latest_ = true;
   return StoreSearchMailboxStatusResult::accepted;
 }

@@ -9,6 +9,7 @@
 #include "shape_probe.hpp"
 #include "store_target_retry.hpp"
 #include "kfchen_broker_client.hpp"
+#include "store_helper_start_policy.hpp"
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
 #include "executor_name_probe.hpp"
 #include "store_executor_name.hpp"
@@ -697,6 +698,13 @@ std::atomic<unsigned> g_runtime_family_prelude_count{0};
 std::atomic<unsigned> g_runtime_family_eval_code{0};
 std::atomic<unsigned> g_runtime_family_stages_expected{0};
 std::atomic<unsigned> g_runtime_family_stages_applied{0};
+std::atomic<unsigned> g_runtime_family_projection_eval_ms{0};
+std::atomic<unsigned> g_runtime_family_module_eval_ms{0};
+std::atomic<unsigned> g_runtime_family_pre_original_ms{0};
+std::atomic<unsigned> g_runtime_family_original_bundle_ms{0};
+std::atomic<unsigned> g_runtime_family_post_original_ms{0};
+std::atomic<unsigned> g_runtime_family_total_prelude_ms{0};
+std::atomic<bool> g_runtime_family_first_prelude_complete{false};
 std::atomic<unsigned> g_runtime_family_revision{0};
 std::atomic<unsigned> g_runtime_family_preflight_bundle{0};
 std::atomic<unsigned> g_runtime_family_preflight_live{0};
@@ -735,6 +743,10 @@ std::array<std::atomic<std::uint32_t>,
            homebrew_tab::kRuntimeFamilyActionFields>
     g_runtime_family_action_values{};
 std::atomic<unsigned> g_runtime_family_action_revision{0};
+std::array<std::atomic<std::uint32_t>,
+           homebrew_tab::kRuntimeFamilyRouteLatencyFields>
+    g_runtime_family_route_latency_values{};
+std::atomic<unsigned> g_runtime_family_route_latency_revision{0};
 std::array<std::atomic<std::uint32_t>,
            homebrew_tab::kRuntimeFamilyInstallFields>
     g_runtime_family_install_values{};
@@ -1903,6 +1915,19 @@ void console_log_hook(MonoString *message, int level, void *a, void *b) {
         return;
       }
     }
+    if (length >= 23 && length <= 80) {
+      std::array<std::uint32_t,
+          homebrew_tab::kRuntimeFamilyRouteLatencyFields> parsed{};
+      if (homebrew_tab::parse_runtime_family_route_latency_status(
+              g_mono.string_chars(message), length, parsed)) {
+        for (std::size_t i = 0; i < parsed.size(); ++i)
+          g_runtime_family_route_latency_values[i].store(
+              parsed[i], std::memory_order_relaxed);
+        g_runtime_family_route_latency_revision.fetch_add(
+            1, std::memory_order_release);
+        return;
+      }
+    }
     if (length >= 39 && length <= 115) {
       std::array<std::uint32_t,
           homebrew_tab::kRuntimeFamilyInstallFields> parsed{};
@@ -2712,6 +2737,9 @@ void console_log_hook(MonoString *message, int level, void *a, void *b) {
           homebrew_tab::StoreSearchMailboxStatusResult::accepted) {
         homebrew_tab::StoreSearchMailboxStatusSnapshot snapshot{};
         if (g_store_search_mailbox_status.take_latest(snapshot)) {
+          if (snapshot.phase == 5 && snapshot.submitted != 0)
+            (void)g_store_search_mailbox.acknowledge(
+                snapshot.request_tag, snapshot.last_sequence);
           g_store_search_mailbox_status_phase.store(
               snapshot.phase, std::memory_order_relaxed);
           g_store_search_mailbox_status_polls.store(
@@ -3951,7 +3979,7 @@ bool arm_ten20_native_search(MonoObject *executor, const std::string &app) {
   g_store_search_mailbox_client_arm_eval.store(mailbox_ready ? 1 : 0,
                                               std::memory_order_release);
   bool armed = false;
-  if (mailbox_ready && g_store_search_press_channel.arm(nonce)) {
+  if (mailbox_ready && g_store_search_press_channel.arm(nonce, app)) {
     char search_arm[256]{};
     const int count = std::snprintf(search_arm, sizeof(search_arm),
         "var s=globalThis.KfcTen20NativeSearch;"
@@ -4005,7 +4033,7 @@ bool arm_legacy_runtime_search(MonoObject *executor, const std::string &app) {
   g_store_search_mailbox_client_arm_eval.store(mailbox_ready ? 1 : 0,
                                                std::memory_order_release);
   bool armed = false;
-  if (mailbox_ready && g_store_search_press_channel.arm(nonce)) {
+  if (mailbox_ready && g_store_search_press_channel.arm(nonce, app)) {
     char search_arm[256]{};
     const int search_length = std::snprintf(search_arm, sizeof(search_arm),
         "var s=globalThis.KfcLegacyRuntimeSearch;"
@@ -4177,7 +4205,8 @@ bool arm_ten20_native_login(MonoObject *executor) {
 // are written. Reset when the hook arms, then retain the first Store prelude
 // in the same session so a crash cannot erase its preceding checkpoint.
 void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
-                                     unsigned count = 0, bool reset = false) {
+                                     unsigned count = 0, bool reset = false,
+                                     bool failure = false) {
   static std::mutex file_mutex;
   std::lock_guard<std::mutex> lock(file_mutex);
 #if defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY
@@ -4202,7 +4231,9 @@ void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
     close(fd);
     return;
   }
-  if (!reset && file.st_size >= 8192) {
+  // Retain room for a later Store failure even if the first successful
+  // prelude filled the ordinary startup trace.
+  if (!reset && file.st_size >= (failure ? 16384 : 8192)) {
     close(fd);
     return;
   }
@@ -4520,15 +4551,19 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
   const unsigned ordinal =
       g_runtime_family_run_script_ordinal.fetch_add(
           1, std::memory_order_relaxed) + 1;
-  write_ten20_startup_breadcrumb("runscript_enter", 0, ordinal);
+  if (!g_runtime_family_first_prelude_complete.load(
+          std::memory_order_acquire))
+    write_ten20_startup_breadcrumb("runscript_enter", 0, ordinal);
 #endif
   MonoObject *exception = nullptr;
   MonoObject *name = g_mono.invoke(g_get_name, executor, nullptr, &exception);
   const std::string app =
       exception ? std::string() : utf8(reinterpret_cast<MonoString *>(name));
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-  write_ten20_startup_breadcrumb("runscript_name",
-      homebrew_tab::is_store_executor(app) ? 1u : 0u, ordinal);
+  if (!g_runtime_family_first_prelude_complete.load(
+          std::memory_order_acquire))
+    write_ten20_startup_breadcrumb("runscript_name",
+        homebrew_tab::is_store_executor(app) ? 1u : 0u, ordinal);
 #endif
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
   const bool probe_search = homebrew_tab::is_search_executor(app);
@@ -4562,9 +4597,22 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
   const bool probe_store = store_lease.active();
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   if (probe_store) {
+    const std::uint64_t prelude_started_ms = monotonic_ms();
+    const auto elapsed_ms = [](std::uint64_t start, std::uint64_t end) {
+      return start && end >= start ? static_cast<unsigned>(end - start) : 0u;
+    };
     g_runtime_family_prelude_count.fetch_add(1, std::memory_order_release);
     g_runtime_family_stages_expected.store(0, std::memory_order_release);
     g_runtime_family_stages_applied.store(0, std::memory_order_release);
+    g_runtime_family_projection_eval_ms.store(0, std::memory_order_release);
+    g_runtime_family_module_eval_ms.store(0, std::memory_order_release);
+    g_runtime_family_pre_original_ms.store(0, std::memory_order_release);
+    g_runtime_family_original_bundle_ms.store(0,
+                                               std::memory_order_release);
+    g_runtime_family_post_original_ms.store(0,
+                                             std::memory_order_release);
+    g_runtime_family_total_prelude_ms.store(0,
+                                             std::memory_order_release);
     g_runtime_family_preflight_bundle.store(0, std::memory_order_relaxed);
     g_runtime_family_preflight_live.store(0, std::memory_order_relaxed);
     g_runtime_family_preflight_stages.store(0, std::memory_order_relaxed);
@@ -4590,6 +4638,8 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
       value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_family_action_values)
       value.store(0, std::memory_order_relaxed);
+    for (auto &value : g_runtime_family_route_latency_values)
+      value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_family_install_values)
       value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_native_handoff_values)
@@ -4597,13 +4647,30 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     g_runtime_native_handoff_revision.store(0, std::memory_order_release);
     // These values describe only the current Store prelude. They do not
     // authorize Install, select a firmware, or identify a Webpack module.
-    const auto note_runtime_stage = [](unsigned stage, unsigned code) {
+    unsigned projection_checkpoints = 0;
+    const auto note_runtime_stage = [&](unsigned stage, unsigned code) {
       g_runtime_family_stage.store(stage, std::memory_order_release);
       g_runtime_family_eval_code.store(code, std::memory_order_release);
       g_runtime_family_revision.fetch_add(1, std::memory_order_release);
       if (stage == 90u || stage == 92u)
         g_store_launch_failure_pending.store(true, std::memory_order_release);
-      write_ten20_startup_breadcrumb("runtime_family", stage, code);
+      // Stage 4 runs once per projection chunk. Preserve every in-memory
+      // observation, but checkpoint successful chunks sparsely so route
+      // changes do not repeatedly open the diagnostics file on the JS thread.
+      if (stage == 4u && code == 1u) {
+        ++projection_checkpoints;
+        const unsigned expected = g_runtime_family_stages_expected.load(
+            std::memory_order_acquire);
+        if (projection_checkpoints != 1u &&
+            projection_checkpoints % 16u != 0u &&
+            projection_checkpoints != expected)
+          return;
+      }
+      const bool failure = stage == 90u || stage == 91u || stage == 92u;
+      if (failure || !g_runtime_family_first_prelude_complete.load(
+                         std::memory_order_acquire))
+        write_ten20_startup_breadcrumb("runtime_family", stage, code,
+                                      false, failure);
     };
     note_runtime_stage(1, bundle ? 1u : 0u);
     auto live = g_store_live_visual.startup_snapshot(monotonic_ms());
@@ -4653,6 +4720,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           std::memory_order_release);
       eval_runtime_stage(3, kStoreAdapterScript,
                          "kfc-runtime-family-adapter.js");
+      const std::uint64_t projection_started_ms = monotonic_ms();
       unsigned applied = 0;
       for (const auto &stage : live->stage_scripts) {
         if (!ready) break;
@@ -4662,6 +4730,13 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
       }
       g_runtime_family_stages_applied.store(applied,
                                            std::memory_order_release);
+      const std::uint64_t projection_finished_ms = monotonic_ms();
+      if (projection_started_ms &&
+          projection_finished_ms >= projection_started_ms)
+        g_runtime_family_projection_eval_ms.store(
+            static_cast<unsigned>(projection_finished_ms -
+                                  projection_started_ms),
+            std::memory_order_release);
       // Keep the validated JSON until the first naturally executed native
       // facade request. The existing visual install stage deletes it too
       // early for a runtime-family handoff.
@@ -4746,6 +4821,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           "globalThis.__kfcStoreRuntimeFamilyActionCandidateV1=false;",
 #endif
           "kfc-runtime-family-visual-only.js");
+      const std::uint64_t modules_started_ms = monotonic_ms();
       eval_runtime_stage(9, kTen20NativeStockTemplateScript.c_str(),
                          "kfc-runtime-family-stock-template1.js");
       eval_runtime_stage(9, kTen20NativeStockTemplatePart2Script.c_str(),
@@ -4859,6 +4935,9 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           (void)eval_store_visual(executor, arm_public,
                                   "kfc-runtime-family-public-feed-arm.js");
       }
+      g_runtime_family_module_eval_ms.store(
+          elapsed_ms(modules_started_ms, monotonic_ms()),
+          std::memory_order_release);
       eval_runtime_stage(11,
           "if(!globalThis.KfcColdBgsSeed||"
           "!KfcColdBgsSeed.arm({activeBundle:true,"
@@ -4895,10 +4974,18 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           kStoreRuntimeFamilyCleanupScript,
           "kfc-runtime-family-failed-cleanup.js");
       write_ten20_startup_breadcrumb("runtime_cleanup",
-          static_cast<unsigned>(cleanup), failed_code);
+          static_cast<unsigned>(cleanup), failed_code, false, true);
       note_runtime_stage(90, failed_code);
     }
+    const std::uint64_t original_started_ms = monotonic_ms();
+    g_runtime_family_pre_original_ms.store(
+        elapsed_ms(prelude_started_ms, original_started_ms),
+        std::memory_order_release);
     g_script_original(executor, bundle);
+    const std::uint64_t original_finished_ms = monotonic_ms();
+    g_runtime_family_original_bundle_ms.store(
+        elapsed_ms(original_started_ms, original_finished_ms),
+        std::memory_order_release);
     note_runtime_stage(ready ? 13u : 91u, 1);
     if (ready) {
       const int finish = eval_store_visual(executor,
@@ -4946,15 +5033,28 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
 #endif
       note_runtime_stage(finish == 1 ? 14u : 92u,
                          static_cast<unsigned>(finish));
+      if (finish == 1)
+        g_runtime_family_first_prelude_complete.store(
+            true, std::memory_order_release);
       if (finish != 1) {
         const int cleanup = eval_store_visual(executor,
             kStoreRuntimeFamilyCleanupScript,
             "kfc-runtime-family-finish-cleanup.js");
         write_ten20_startup_breadcrumb("runtime_cleanup",
             static_cast<unsigned>(cleanup),
-            static_cast<unsigned>(finish));
+            static_cast<unsigned>(finish), false, true);
       }
     }
+    const std::uint64_t prelude_finished_ms = monotonic_ms();
+    g_runtime_family_post_original_ms.store(
+        elapsed_ms(original_finished_ms, prelude_finished_ms),
+        std::memory_order_release);
+    g_runtime_family_total_prelude_ms.store(
+        elapsed_ms(prelude_started_ms, prelude_finished_ms),
+        std::memory_order_release);
+    // The report writer observes this revision. Publish the final timings
+    // after the last stage marker, including when the original bundle fails.
+    g_runtime_family_revision.fetch_add(1, std::memory_order_release);
     return;
   }
 #endif
@@ -5661,7 +5761,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
               std::memory_order_relaxed);
           const bool search_press_armed = mailbox_client_ready &&
               g_store_search_observer_eval.load(std::memory_order_relaxed) == 1 &&
-              g_store_search_press_channel.arm(nonce);
+              g_store_search_press_channel.arm(nonce, app);
           if (search_press_armed && g_store_search_diagnostic.arm(nonce)) {
             char arm[240]{};
             const int count = std::snprintf(arm, sizeof(arm),
@@ -7575,6 +7675,12 @@ bool write_runtime_family_report() {
       "late_lazy_factory_calls", "search_back_handled",
       "search_back_refused"};
   static constexpr std::array<const char *,
+      homebrew_tab::kRuntimeFamilyRouteLatencyFields> route_latency_names = {
+      "route_back_count", "route_back_kind",
+      "route_back_callback_ms", "route_back_first_view_ms",
+      "route_back_first_scene_ms", "route_max_view_ms",
+      "route_max_scene_ms", "route_timing_samples"};
+  static constexpr std::array<const char *,
       homebrew_tab::kRuntimeFamilyInstallFields> install_names = {
       "install_js_navigation_mask", "install_js_arm_polls",
       "install_js_arm_accepted", "install_js_arm_rejected",
@@ -7605,6 +7711,24 @@ bool write_runtime_family_report() {
           std::memory_order_acquire)) + "\nprojection_stages_applied=" +
       std::to_string(g_runtime_family_stages_applied.load(
           std::memory_order_acquire)) +
+      "\nprojection_eval_ms=" +
+      std::to_string(g_runtime_family_projection_eval_ms.load(
+          std::memory_order_acquire)) +
+       "\nmodule_eval_ms=" +
+       std::to_string(g_runtime_family_module_eval_ms.load(
+           std::memory_order_acquire)) +
+       "\npre_original_ms=" +
+       std::to_string(g_runtime_family_pre_original_ms.load(
+           std::memory_order_acquire)) +
+       "\noriginal_bundle_ms=" +
+       std::to_string(g_runtime_family_original_bundle_ms.load(
+           std::memory_order_acquire)) +
+       "\npost_original_ms=" +
+       std::to_string(g_runtime_family_post_original_ms.load(
+           std::memory_order_acquire)) +
+       "\ntotal_prelude_ms=" +
+       std::to_string(g_runtime_family_total_prelude_ms.load(
+           std::memory_order_acquire)) +
       "\npreflight_bundle_present=" +
       std::to_string(g_runtime_family_preflight_bundle.load(
           std::memory_order_acquire)) +
@@ -7737,6 +7861,13 @@ bool write_runtime_family_report() {
     report += action_names[i];
     report += '=';
     report += std::to_string(g_runtime_family_action_values[i].load(
+        std::memory_order_acquire));
+    report += '\n';
+  }
+  for (std::size_t i = 0; i < route_latency_names.size(); ++i) {
+    report += route_latency_names[i];
+    report += '=';
+    report += std::to_string(g_runtime_family_route_latency_values[i].load(
         std::memory_order_acquire));
     report += '\n';
   }
@@ -9197,8 +9328,10 @@ bool write_store_ui_update_probe_report(std::uint64_t now_ms) {
 }
 #endif
 
-void keep_alive(bool allow_store_helper = false) {
+void keep_alive(bool allow_store_helper = false,
+                bool fast_broker_helper = false) {
   (void)allow_store_helper;
+  (void)fast_broker_helper;
 #if defined(HBT_STORE_NATIVE_DYNAMIC_CANDIDATE) && HBT_STORE_NATIVE_DYNAMIC_CANDIDATE
   write_ten20_startup_breadcrumb("worker_enter");
 #endif
@@ -9216,9 +9349,11 @@ void keep_alive(bool allow_store_helper = false) {
 #endif
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
   const uint64_t helper_start_clock = allow_store_helper ? monotonic_ms() : 0;
-  const uint64_t helper_start_due_ms = helper_start_clock ?
-      helper_start_clock + 15000 : 0;
+  const uint64_t helper_start_due_ms =
+      homebrew_tab::store_helper_start_due_ms(helper_start_clock,
+                                               fast_broker_helper);
   bool helper_start_attempted = false;
+  unsigned helper_launch_attempts = 0;
   uint64_t last_account_refresh_ms = helper_start_clock;
   bool last_account_signed_in = false;
   homebrew_tab::StoreResidentResult last_account_result =
@@ -9845,6 +9980,7 @@ void keep_alive(bool allow_store_helper = false) {
       // Start the embedded helper only after both mandatory detours and the
       // marker are live. The delay lets the outer port-9021 load unwind.
       helper_start_attempted = true;
+      ++helper_launch_attempts;
       last_helper_retry_ms = account_now;
       periodic_reader.advance_generation();
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
@@ -9896,9 +10032,12 @@ void keep_alive(bool allow_store_helper = false) {
         !g_store_helper_control_ready.load(std::memory_order_acquire) &&
         account_now >= last_helper_retry_ms &&
         account_now - last_helper_retry_ms >=
-            (homebrew_tab::store_resident_helper_launch_pending() ?
-                 3000u : 15000u)) {
+            homebrew_tab::store_helper_retry_ms(
+                fast_broker_helper,
+                homebrew_tab::store_resident_helper_launch_pending(),
+                helper_launch_attempts)) {
       last_helper_retry_ms = account_now;
+      ++helper_launch_attempts;
       periodic_reader.advance_generation();
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
       direct_install.invalidate_account_snapshot();
@@ -10071,6 +10210,7 @@ void keep_alive(bool allow_store_helper = false) {
           (void)sceNetCtlInit();
           (void)sceNetInit();
           helper_start_attempted = true;
+          ++helper_launch_attempts;
           g_store_helper_launch_attempted.store(true,
                                                  std::memory_order_release);
           periodic_reader.advance_generation();
@@ -10563,22 +10703,16 @@ void keep_alive(bool allow_store_helper = false) {
         g_store_search_executor_revision.load(std::memory_order_acquire);
     std::uint32_t press_sequence = 0;
     std::string base_nonce;
+    std::string executor_name;
     if (g_store_search_press_channel.take_recent(&press_sequence,
-                                                  &base_nonce)) {
-      std::string executor_name;
-      bool exact_store = false;
-      {
-        std::lock_guard<std::mutex> lock(g_store_search_executor_mutex);
-        exact_store = g_store_search_executor_handle &&
-            homebrew_tab::is_store_executor(g_store_search_executor_name);
-        if (exact_store) executor_name = g_store_search_executor_name;
-      }
+                                                  &base_nonce,
+                                                  &executor_name)) {
       // The header Search icon can belong to an earlier, still-live Store
       // executor after a nested page launches another RunScript. The press
       // channel supplies that exact executor's nonce; the matching mailbox
       // client consumes the query in its own JS context.
-      const bool action_armed = mailbox_revision != 0 && exact_store &&
-          g_store_executor_ready.load(std::memory_order_acquire) &&
+      const bool action_armed =
+          homebrew_tab::is_store_executor(executor_name) &&
           base_nonce.size() == 32;
       std::string request_nonce = action_armed ?
           homebrew_tab::store_search_request_nonce(base_nonce,
@@ -10598,12 +10732,27 @@ void keep_alive(bool allow_store_helper = false) {
         native_search.cancel();
         if (native_search.begin_after_store_search_press(
                 executor_name, true, true)) {
-          search_action_executor_name = executor_name;
-          search_request_nonce.swap(request_nonce);
-          g_store_search_mailbox_action_revision.store(
-              mailbox_revision, std::memory_order_release);
-          g_store_search_ime_open.fetch_add(1,
-                                            std::memory_order_relaxed);
+          // The Store starts polling as soon as the keyboard opens. Bind
+          // before the user types so early reads return 204, not ECONNREFUSED.
+          (void)sceNetInit();
+          if (g_store_search_mailbox.arm(request_nonce) &&
+              search_listener.start(g_store_search_mailbox, request_nonce,
+                                    monotonic_ms(), 19180)) {
+            search_action_executor_name = executor_name;
+            search_request_nonce.swap(request_nonce);
+            g_store_search_mailbox_action_revision.store(
+                mailbox_revision, std::memory_order_release);
+            g_store_search_ime_open.fetch_add(1,
+                                              std::memory_order_relaxed);
+            g_store_search_mailbox_listen_started.fetch_add(
+                1, std::memory_order_relaxed);
+          } else {
+            g_store_search_mailbox_errors.fetch_add(
+                1, std::memory_order_relaxed);
+            search_listener.stop();
+            g_store_search_mailbox.disarm();
+            native_search.cancel();
+          }
         }
       }
       if (!request_nonce.empty()) {
@@ -10617,9 +10766,8 @@ void keep_alive(bool allow_store_helper = false) {
         !search_request_nonce.empty()) {
       std::string query = native_search.take_mailbox_query(
           search_action_executor_name);
-      const bool armed = !query.empty() &&
-          g_store_search_mailbox.arm(search_request_nonce);
-      const bool published = armed && g_store_search_mailbox.publish(query);
+      const bool published = !query.empty() && search_listener.active() &&
+          g_store_search_mailbox.publish(query);
       if (!query.empty()) {
         volatile char *bytes = query.data();
         for (std::size_t i = 0; i < query.size(); ++i) bytes[i] = 0;
@@ -10630,20 +10778,10 @@ void keep_alive(bool allow_store_helper = false) {
                                                    std::memory_order_relaxed);
         g_store_search_delivery_attempts.fetch_add(1,
                                                     std::memory_order_relaxed);
-        (void)sceNetInit();
-        if (search_listener.start(g_store_search_mailbox,
-                                  search_request_nonce,
-                                  monotonic_ms(), 19180))
-          g_store_search_mailbox_listen_started.fetch_add(
-              1, std::memory_order_relaxed);
-        else {
-          g_store_search_mailbox_errors.fetch_add(1,
-                                                  std::memory_order_relaxed);
-          g_store_search_mailbox.disarm();
-        }
       } else {
         g_store_search_mailbox_errors.fetch_add(1,
                                                 std::memory_order_relaxed);
+        search_listener.stop();
         g_store_search_mailbox.disarm();
         native_search.cancel();
       }
@@ -10658,9 +10796,12 @@ void keep_alive(bool allow_store_helper = false) {
          g_store_search_mailbox.has_pending())) {
       search_action_executor_name.clear();
       clear_search_request_nonce();
+      search_listener.stop();
       g_store_search_mailbox.disarm();
       g_store_search_revision.fetch_add(1, std::memory_order_release);
     }
+    if (search_listener.active() && g_store_search_mailbox.acknowledged())
+      search_listener.stop();
     if (search_listener.active()) {
       const auto result = search_listener.poll_once(monotonic_ms());
       if (result == homebrew_tab::StoreSearchLoopbackResult::served) {
@@ -11392,6 +11533,10 @@ void keep_alive(bool allow_store_helper = false) {
     static unsigned runtime_family_action_written = ~0u;
     const unsigned runtime_family_action_revision =
         g_runtime_family_action_revision.load(std::memory_order_acquire);
+    static unsigned runtime_family_route_latency_written = ~0u;
+    const unsigned runtime_family_route_latency_revision =
+        g_runtime_family_route_latency_revision.load(
+            std::memory_order_acquire);
     static unsigned runtime_family_install_written = ~0u;
     const unsigned runtime_family_install_revision =
         g_runtime_family_install_revision.load(std::memory_order_acquire);
@@ -11403,16 +11548,22 @@ void keep_alive(bool allow_store_helper = false) {
         runtime_family_revision != runtime_family_written ||
         runtime_family_search_revision != runtime_family_search_written ||
         runtime_family_action_revision != runtime_family_action_written ||
+        runtime_family_route_latency_revision !=
+            runtime_family_route_latency_written ||
         runtime_family_install_revision != runtime_family_install_written;
 #else
     const bool runtime_family_report_changed =
         runtime_family_revision != runtime_family_written ||
         runtime_family_action_revision != runtime_family_action_written ||
+        runtime_family_route_latency_revision !=
+            runtime_family_route_latency_written ||
         runtime_family_install_revision != runtime_family_install_written;
 #endif
     if (runtime_family_report_changed && write_runtime_family_report()) {
       runtime_family_written = runtime_family_revision;
       runtime_family_action_written = runtime_family_action_revision;
+      runtime_family_route_latency_written =
+          runtime_family_route_latency_revision;
       runtime_family_install_written = runtime_family_install_revision;
 #if defined(HBT_STORE_RUNTIME_FAMILY_SEARCH_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_SEARCH_CANDIDATE
       runtime_family_search_written = runtime_family_search_revision;
@@ -11922,6 +12073,6 @@ int main() {
         "KFC Store: KFCHen hooks attached." :
         "KFC Store: Payload loaded; Store hook armed.");
 #endif
-  keep_alive(marker_published);
+  keep_alive(marker_published, kfchen_broker_mode);
   return 0;
 }

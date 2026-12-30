@@ -20,6 +20,7 @@ inline bool runtime_family_visual_preflight(bool store_prelude,
 
 constexpr std::size_t kRuntimeFamilyStatusFields = 50;
 constexpr std::size_t kRuntimeFamilyActionFields = 24;
+constexpr std::size_t kRuntimeFamilyRouteLatencyFields = 8;
 constexpr std::size_t kRuntimeFamilyInstallFields = 15;
 constexpr std::size_t kRuntimeNativeHandoffFields = 9;
 
@@ -124,6 +125,42 @@ inline bool parse_runtime_family_action_status(
   }
   if (pos != length || parsed[14] > 1 || parsed[19] > 511 ||
       parsed[20] > 4096) return false;
+  out = parsed;
+  return true;
+}
+
+// Optional, numeric-only navigation timing. The marker carries elapsed
+// milliseconds and counts, never a route name, link, query, or clock value.
+inline bool parse_runtime_family_route_latency_status(
+    const std::uint16_t *chars, int length,
+    std::array<std::uint32_t, kRuntimeFamilyRouteLatencyFields> &out) {
+  constexpr char prefix[] = "kfcrtl1|";
+  constexpr int prefix_length = static_cast<int>(sizeof(prefix) - 1);
+  if (!chars || length < prefix_length +
+          static_cast<int>(kRuntimeFamilyRouteLatencyFields * 2 - 1) ||
+      length > 80) return false;
+  for (int i = 0; i < prefix_length; ++i)
+    if (chars[i] != static_cast<std::uint16_t>(prefix[i])) return false;
+  std::array<std::uint32_t, kRuntimeFamilyRouteLatencyFields> parsed{};
+  int pos = prefix_length;
+  for (std::size_t slot = 0; slot < parsed.size(); ++slot) {
+    if (pos >= length || chars[pos] < '0' || chars[pos] > '9') return false;
+    std::uint32_t value = 0;
+    do {
+      const auto digit = static_cast<std::uint32_t>(chars[pos] - '0');
+      if (value > (65535u - digit) / 10u) return false;
+      value = value * 10u + digit;
+      ++pos;
+    } while (pos < length && chars[pos] >= '0' && chars[pos] <= '9');
+    parsed[slot] = value;
+    if (slot + 1 < parsed.size()) {
+      if (pos >= length || chars[pos] != '|') return false;
+      ++pos;
+    }
+  }
+  if (pos != length || parsed[1] > 2) return false;
+  for (std::size_t i = 2; i <= 6; ++i)
+    if (parsed[i] > 60000) return false;
   out = parsed;
   return true;
 }

@@ -18,7 +18,9 @@ namespace {
 constexpr std::size_t max_request = 4096;
 constexpr std::size_t max_query_suffix = 128;
 constexpr std::uint64_t max_lifetime_ms = 120000;
-constexpr unsigned max_preflights = 64;
+// Some Store WebViews preflight each one-second GET while the IME is open.
+// Cover the full two-minute listener lifetime while keeping an explicit cap.
+constexpr unsigned max_preflights = 256;
 constexpr unsigned max_rejected = 8;
 
 void scrub(char *value, std::size_t size) {
@@ -107,7 +109,7 @@ bool StoreSearchLoopbackListener::start(StoreSearchMailbox &mailbox,
                                        std::string_view nonce,
                                        std::uint64_t now_ms,
                                        std::uint16_t port) {
-  if (active() || !now_ms || !mailbox.has_pending() || nonce.size() != 32)
+  if (active() || !now_ms || !mailbox.is_armed(nonce) || nonce.size() != 32)
     return false;
   for (unsigned char ch : nonce)
     if (!lower_hex(ch)) return false;
@@ -151,9 +153,11 @@ bool StoreSearchLoopbackListener::start(StoreSearchMailbox &mailbox,
 }
 
 std::string StoreSearchLoopbackListener::response_for(
-    std::string_view request, bool &served, bool &preflight) {
+    std::string_view request, bool &served, bool &preflight,
+    bool &awaiting_query) {
   served = false;
   preflight = false;
+  awaiting_query = false;
   last_reject_reason_ = StoreSearchLoopbackRejectReason::none;
   if (request.size() > max_request || request.find('\0') != request.npos ||
       request.find("\r\n\r\n") == request.npos) {
@@ -275,7 +279,10 @@ std::string StoreSearchLoopbackListener::response_for(
   }
   if (!mailbox_) return http_response(503, "Unavailable");
   auto body = mailbox_->take_json(nonce_);
-  if (!body) return http_response(204, "No Content");
+  if (!body) {
+    awaiting_query = true;
+    return http_response(204, "No Content");
+  }
   std::string response = http_response(200, "OK", *body);
   StoreSearchMailbox::clear_response(*body);
   served = true;
@@ -332,9 +339,10 @@ StoreSearchLoopbackResult StoreSearchLoopbackListener::poll_once(
       else break;
     }
   }
-  bool served = false, preflight = false;
+  bool served = false, preflight = false, awaiting_query = false;
   std::string response;
-  if (complete) response = response_for(request, served, preflight);
+  if (complete) response = response_for(request, served, preflight,
+                                        awaiting_query);
   else {
     last_reject_reason_ = peer_is_loopback ?
         StoreSearchLoopbackRejectReason::incomplete_headers :
@@ -345,10 +353,11 @@ StoreSearchLoopbackResult StoreSearchLoopbackListener::poll_once(
   StoreSearchMailbox::clear_response(response);
   (void)close(client);
   if (served) {
-    stop();
     return sent ? StoreSearchLoopbackResult::served :
                   StoreSearchLoopbackResult::io_error;
   }
+  if (awaiting_query) return sent ? StoreSearchLoopbackResult::waiting :
+                                   StoreSearchLoopbackResult::io_error;
   if (preflight) {
     if (++preflights_ >= max_preflights) stop();
     return StoreSearchLoopbackResult::preflight;
