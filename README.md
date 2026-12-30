@@ -52,8 +52,7 @@ A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https:
 ## Troubleshooting
 
 - **Using nexHEN?** Stock nexHEN hooks `JSJavaScriptExecutor.RunScript` and conflicts with Native Store. Either:
-  - Set `inject_shellui=false` under `[general.debug]` in `/data/nexHEN/config.ini` and reboot, **or**
-  - Use [KFCHen](https://github.com/Movinggun/KFCHen), which shares the hook cooperatively.
+  - Set `inject_shellui=false` under `[general.debug]` in `/data/nexHEN/config.ini` and reboot
 - **Store stays stock/blank?** Wait for **`Catalog ready!`** before opening Store. If you opened Store too early, log out and back into your PS5 user (or reboot and reload `NativeStore.elf` before opening Store).
 - **Check logs over FTP:**
   - `/data/HomebrewTabRuntime/launcher-stage.txt`
