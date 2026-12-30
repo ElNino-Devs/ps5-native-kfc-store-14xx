@@ -19,7 +19,7 @@ jobs:
       LLVM_CONFIG: /usr/bin/llvm-config-18
       ONIONHEN_COMMIT: 286de65a797f6420dbb84da1d201704d9c70bf6a
       JANSSON_VER: "2.14"
-      LIBSODIUM_VER: "1.0.19"
+      LIBSODIUM_VER: "1.0.23"
 
     steps:
       - name: Checkout repository
@@ -122,7 +122,7 @@ jobs:
 
           # 2. libsodium
           curl -fSL -o "libsodium-${LIBSODIUM_VER}.tar.gz" \
-            "https://download.libsodium.org/libsodium/releases/libsodium-${LIBSODIUM_VER}.tar.gz"
+            "https://github.com/jedisct1/libsodium/releases/download/${LIBSODIUM_VER}-RELEASE/libsodium-${LIBSODIUM_VER}.tar.gz"
           tar -xzf "libsodium-${LIBSODIUM_VER}.tar.gz"
           SODIUM_DIR=$(find . -maxdepth 1 -type d -name 'libsodium*' | head -n 1)
           (
