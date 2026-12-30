@@ -7,6 +7,7 @@ if(NOT HOMEBREW_TAB_STORE_PUBLIC_BUILD)
   target_sources(HomebrewTabShell PRIVATE homebrew_catalog.cpp)
 endif()
 if(HOMEBREW_TAB_STORE_PUBLIC_BUILD)
+  target_sources(HomebrewTabShell PRIVATE store_sources_manager.cpp)
   target_compile_definitions(HomebrewTabShell PRIVATE HBT_STORE_PUBLIC_BUILD=1)
 endif()
 option(HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE

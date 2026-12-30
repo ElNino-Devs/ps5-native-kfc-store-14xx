@@ -11,6 +11,7 @@
 
 #include "../shellui/store_firmware_route.hpp"
 #include "kfchen_broker_fast_path.hpp"
+#include "kfc_mediatile.hpp"
 
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \
     ((defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
@@ -387,6 +388,10 @@ int main() {
 #endif
   LOG_INFO("Runtime firmware profile live=%#x sdk=%#x", live_fw, sdk_fw);
 
+  // Register the native PS5 Media tab WebApp shortcut (KFCS00001 -> "KFC Store")
+  // so users can add, edit, test, and switch Store sources right on the PS5.
+  (void)homebrew_tab::register_kfc_media_tile();
+
   const uintptr_t start =
       reinterpret_cast<uintptr_t>(homebrew_tab_shell_elf_start);
   const uintptr_t end = reinterpret_cast<uintptr_t>(homebrew_tab_shell_elf_end);
@@ -501,10 +506,6 @@ int main() {
     close(lock_fd);
     return 1;
   }
-  struct stat origin_stat{};
-  const bool first_run_setup =
-      lstat("/data/kfcstore/server-origin.txt", &origin_stat) != 0;
-  if (first_run_setup) (void)unlink("/data/HomebrewTabRuntime/status.txt");
   write_launcher_stage("injecting", shell_pid, generation, live_broker);
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
@@ -519,12 +520,9 @@ int main() {
   }
   write_launcher_stage("inject_returned", shell_pid, generation, live_broker);
 
-  // The ShellUI component writes this marker only after its hooks commit.
-  // Allow extra time on first run while the user enters the server IP on the
-  // PS5 keyboard, and clear the attempt marker if setup was cancelled so the
-  // user can resend NativeStore.elf without rebooting.
-  const int max_ready_attempts = first_run_setup ? 720 : 60;
-  for (int attempt = 0; attempt < max_ready_attempts; ++attempt) {
+  // The ShellUI component writes this marker as soon as its Media tab HTTP
+  // manager (port 4179) and/or Store hooks are ready.
+  for (int attempt = 0; attempt < 60; ++attempt) {
     if (!same_shell(shell_pid, generation)) {
       write_launcher_stage("shell_restarted", shell_pid, generation,
                            live_broker);
@@ -541,27 +539,8 @@ int main() {
       close(lock_fd);
       return 0;
     }
-    if (first_run_setup && attempt > 4 && (attempt % 4) == 0) {
-      const int sfd = open("/data/HomebrewTabRuntime/status.txt",
-                           O_RDONLY | O_NOFOLLOW);
-      if (sfd >= 0) {
-        char status_buf[64]{};
-        const ssize_t n = read(sfd, status_buf, sizeof(status_buf) - 1);
-        close(sfd);
-        if (n > 0 &&
-            (std::strncmp(status_buf, "first_run_cancelled", 19) == 0 ||
-             std::strncmp(status_buf, "store_origin_unconfigured", 25) == 0)) {
-          (void)unlink(kAttemptPid);
-          write_launcher_stage("first_run_cancelled", shell_pid, generation,
-                               live_broker);
-          close(lock_fd);
-          return 1;
-        }
-      }
-    }
     usleep(250000);
   }
-  if (first_run_setup) (void)unlink(kAttemptPid);
   write_launcher_stage("ready_timeout", shell_pid, generation, live_broker);
   LOG_ERROR("HomebrewTabShell did not report ready within timeout");
   close(lock_fd);

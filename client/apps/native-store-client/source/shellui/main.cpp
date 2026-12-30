@@ -146,6 +146,7 @@ extern "C" int sceNetCtlInit(void);
 #include "store_native_login_adapters.hpp"
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
 #include "store_public_origin.hpp"
+#include "store_sources_manager.hpp"
 #endif
 #include "store_native_login_helper.hpp"
 #include "store_native_login_ime_ps5.hpp"
@@ -10379,6 +10380,9 @@ void keep_alive(bool allow_store_helper = false,
         if (g_store_launch_notification.catalog_ready())
           send_store_launch_notification("KFC Store: Catalog ready! Open PlayStation Store.");
 #endif
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+        homebrew_tab::store_sources_set_runtime_state(g_store_origin, true, true);
+#endif
       } else {
         // The Store may only use a recent successful live reply. A failed,
         // oversized, or unsafe reply immediately revokes the prior catalog.
@@ -11701,69 +11705,13 @@ void keep_alive(bool allow_store_helper = false,
   }
 }
 
-#if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN && \
-    defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
-std::string prompt_first_run_store_origin(bool &cancelled) {
-  cancelled = false;
-  status("first_run_prompting");
-  const auto notify = [](const char *msg) {
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+void notify_from_sources_manager(const char *msg) {
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    send_store_launch_notification(msg);
+  send_store_launch_notification(msg);
 #else
-    (void)msg;
+  (void)msg;
 #endif
-  };
-  homebrew_tab::Ps5StoreImePlatform ime;
-  for (unsigned attempt = 0; attempt < 5; ++attempt) {
-    notify(attempt == 0
-        ? "KFC Store: First-time setup — enter backend IP:port."
-        : "KFC Store: Could not reach server. Try again.");
-    std::array<std::uint16_t, 129> buffer{};
-    if (!ime.open(u"KFC Store Server (IP:port or https://...)",
-                  buffer.data(), 128, false)) {
-      return {};
-    }
-    auto result = homebrew_tab::StorePromptResult::open;
-    for (unsigned poll = 0; poll < 2400 &&
-         result == homebrew_tab::StorePromptResult::open; ++poll) {
-      usleep(50000);
-      result = ime.poll();
-    }
-    if (result == homebrew_tab::StorePromptResult::open) {
-      ime.close();
-      return {};
-    }
-    if (result == homebrew_tab::StorePromptResult::cancelled) {
-      cancelled = true;
-      notify("KFC Store: Setup cancelled. Resend ELF to retry.");
-      return {};
-    }
-    if (result != homebrew_tab::StorePromptResult::accepted) return {};
-
-    std::string entered;
-    for (std::uint16_t ch : buffer) {
-      if (ch == 0) break;
-      if (ch < 0x20u || ch > 0x7eu) {
-        entered.clear();
-        break;
-      }
-      entered.push_back(static_cast<char>(ch));
-    }
-    const std::string normalized =
-        homebrew_tab::normalize_user_store_origin_input(entered);
-    if (normalized.empty()) {
-      notify("KFC Store: Invalid address. Enter IP:port.");
-      continue;
-    }
-    if (!homebrew_tab::probe_store_origin_health(normalized)) continue;
-    if (!homebrew_tab::save_public_store_origin(normalized)) {
-      notify("KFC Store: Failed to save server address.");
-      return {};
-    }
-    notify("KFC Store: Server connected & saved!");
-    return normalized;
-  }
-  return {};
 }
 #endif
 
@@ -11814,17 +11762,22 @@ int main() {
 #if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
   g_store_origin = homebrew_tab::read_public_store_origin();
+  homebrew_tab::StoreSourcesCallbacks sources_cb{};
+  sources_cb.notify = &notify_from_sources_manager;
+  (void)homebrew_tab::start_store_sources_manager(g_store_origin, sources_cb);
   if (g_store_origin.empty()) {
-    bool first_run_cancelled = false;
-    g_store_origin = prompt_first_run_store_origin(first_run_cancelled);
-    if (g_store_origin.empty()) {
-      status(first_run_cancelled ? "first_run_cancelled"
-                                 : "store_origin_unconfigured");
-#if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-      if (!first_run_cancelled) notify_store_startup_failure();
-#endif
-      return 1;
+    // Keep the Media tab WebApp (http://127.0.0.1:4179/) alive so the user can
+    // add & activate their first source on the PS5 without FTP or rebooting.
+    (void)publish_marker(pid, generation);
+    status("waiting_for_source_in_media_app");
+    notify_from_sources_manager(
+        "KFC Store: Open 'KFC Store' in Media tab to add a source!");
+    while (g_store_origin.empty()) {
+      usleep(250000);
+      g_store_origin = homebrew_tab::store_sources_take_initial_origin();
     }
+    homebrew_tab::store_sources_set_runtime_state(g_store_origin, false, false);
+    notify_from_sources_manager("KFC Store: Source saved! Arming Store...");
   }
   if (!homebrew_tab::ensure_native_store_origin(
           "/user/data/KfcStoreRuntime", g_store_origin)) {
@@ -12144,6 +12097,9 @@ int main() {
   }
 #if defined(HBT_STORE_NATIVE_DYNAMIC_CANDIDATE) && HBT_STORE_NATIVE_DYNAMIC_CANDIDATE
   write_ten20_startup_breadcrumb("status_done");
+#endif
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  homebrew_tab::store_sources_set_runtime_state(g_store_origin, true, false);
 #endif
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   if (g_store_launch_notification.hook_armed())

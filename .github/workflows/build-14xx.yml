@@ -229,15 +229,15 @@ jobs:
 
             ### Highlights
             - **PS5 14.23–14.42 support:** Built against `ps5-payload-dev/sdk` HEAD with **`clang-18` / `lld-18` `crt1.o`** (`__kernel_init = 3830 bytes`) and `0x1400`–`0x1442` kernel offsets (`KERNEL_OFFSET_VMSPACE_VM_PMAP = 0x2e8`).
-            - **Automatic first-time setup on PS5:** On first launch (when `/data/kfcstore/server-origin.txt` is not set), `NativeStore.elf` automatically opens the PS5 keyboard to enter your backend IP:port (e.g. `192.168.x.x:4178`), checks `/api/health`, saves it with safe permissions, and arms immediately — no FTP or reboot needed.
-            - **Faster Store startup & race fix:** Reduced direct-mode resident helper start delay from `15s` → `3s`, extended `RunScript` catalog wait from `5s` → `20s` (fixes the post-arm error when Store opens early), and merged upstream `fix/kfchen-fast-start` browse/navigation speedups.
-            - **1000 Mb/s default download speed:** Bumped backend `defaultSpeedLimitMbps` from `10` → `1000` Mb/s.
+            - **Native PS5 Media Tab App (`KFCS00001` — *KFC Store*):** Automatically installs a **KFC Store** shortcut tile in the PS5 **Media** tab (also accessible from any PC/phone at `http://<PS5-IP>:4179/`). Add, edit, delete, health-test, and switch between multiple saved Store servers directly on your PS5 — no FTP required!
+            - **Faster Store startup & Windows gigabit download fix:** Reduced helper startup delay (`15s` → `3s`), extended `RunScript` catalog wait (`5s` → `20s`), merged upstream `fix/kfchen-fast-start` speedups, bumped default backend speed to **`1000 Mb/s`**, and fixed the Windows `15.6 ms` timer cap (~12 MB/s bottleneck) in `backend/src/installs.js`.
 
             ### Quick Start
-            1. Extract `native-store-public-v0.2.0.zip` (Windows) or `.tar.gz` (Linux) on your PC/NAS and run `start-store.cmd` / `node start.js` to complete backend setup.
+            1. Extract `native-store-public-v0.2.0.zip` (Windows) or `.tar.gz` (Linux) on your PC/NAS and run `start-store.cmd` / `node start.js`.
             2. On a fresh PS5 boot (14.23–14.42), run ElNino + `elfldr` (port `9021`) with the PlayStation Store closed, and send `NativeStore.elf`.
-            3. Enter your PC's LAN IP (e.g. `192.168.x.x:4178`) on the PS5 keyboard when prompted. Wait for **Catalog ready! Open PlayStation Store.**, then open the PlayStation Store.
-            4. *(If using stock nexHEN, disable ShellUI injection with `inject_shellui=false` under `[general.debug]` in `/data/nexHEN/config.ini` and reboot, or use KFCHen.)*
+            3. Open the **KFC Store** app in the PS5 **Media** tab (or `http://<PS5-IP>:4179/` in any browser), add your PC's IP (e.g. `192.168.x.x:4178`), and press **Save & Use**.
+            4. Wait for **Catalog ready! Open PlayStation Store.**, then open the PlayStation Store.
+            5. *(If using stock nexHEN, set `inject_shellui=false` under `[general.debug]` in `/data/nexHEN/config.ini` and reboot, or use KFCHen.)*
           files: |
             client/apps/native-store-client/build-store-public/NativeStore.elf
             client/apps/native-store-client/build-store-public/NativeStore.elf.sha256
