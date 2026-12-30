@@ -17,6 +17,29 @@ inputs="$out/inputs"
 mkdir -p "$inputs/http" "$inputs/broker" "$inputs/resident" "$inputs/stubs"
 export PS5_PAYLOAD_SDK="$sdk"
 
+is_windows_host() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+to_tool_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+tool_path_prefix=""
+if [[ -d /clang64/bin ]]; then
+    tool_path_prefix="/clang64/bin:"
+fi
+llvm_ar=${LLVM_AR:-$(command -v llvm-ar || command -v llvm-ar-18 || echo "$sdk/bin/prospero-ar")}
+llvm_readelf=${LLVM_READELF:-$(command -v llvm-readelf || command -v llvm-readelf-18 || command -v readelf)}
+lld_bin=${LD_LLD:-$(command -v ld.lld || command -v ld.lld-18)}
+
 if [[ ! -f "$sdk/target/user/homebrew/include/jansson.h" ||
       ! -f "$onion_source/CMakeLists.txt" ]]; then
     echo "Missing PS5 SDK or pinned OnionHEN checkout" >&2
@@ -24,27 +47,31 @@ if [[ ! -f "$sdk/target/user/homebrew/include/jansson.h" ||
 fi
 node_exe=${NODE_EXE:-}
 if [[ -z "$node_exe" ]]; then
-  node_exe=$(command -v node.exe || true)
+  node_exe=$(command -v node || command -v node.exe || true)
 fi
 if [[ -z "$node_exe" && -f '/c/Program Files/nodejs/node.exe' ]]; then
   node_exe='/c/Program Files/nodejs/node.exe'
 fi
 if [[ -z "$node_exe" || ! -f "$node_exe" ]]; then
-  echo "Node.js was not found; set NODE_EXE to its node.exe path" >&2
+  echo "Node.js was not found; set NODE_EXE to its node executable path" >&2
   exit 2
 fi
-node_for_cmake=$(cygpath -m "$node_exe")
+node_for_cmake=$(to_tool_path "$node_exe")
 if [[ ! -d "$root/apps/kfc-store-ems/node_modules/terser" ||
       ! -d "$root/apps/kfc-store-ems/node_modules/typescript" ]]; then
-    "$node_exe" "$(dirname "$node_exe")/node_modules/npm/bin/npm-cli.js" \
-        ci --prefix "$root/apps/kfc-store-ems"
+    if command -v npm >/dev/null 2>&1; then
+        npm ci --prefix "$root/apps/kfc-store-ems"
+    else
+        "$node_exe" "$(dirname "$node_exe")/node_modules/npm/bin/npm-cli.js" \
+            ci --prefix "$root/apps/kfc-store-ems"
+    fi
 fi
 
 # Developer checks ran before this source-only export.
 
 # Build the transport ELF under this profile rather than updating the native
 # Store candidate's helper. This one is embedded into the isolated archive.
-PATH="/clang64/bin:$PATH" "$sdk/bin/prospero-clang" \
+PATH="${tool_path_prefix}$PATH" "$sdk/bin/prospero-clang" \
     -std=c11 -Os -Wall -Wextra -Wno-visibility -DPS5_BUILD -D_BSD_SOURCE \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -Wl,--build-id=none \
@@ -68,7 +95,7 @@ done
 PS5_PAYLOAD_SDK="$sdk" sh "$shop/tooling/prospero-clang18" \
     -std=c11 -O2 -Wall -Wextra -Werror \
     -c "$http/url_policy.c" -o "$inputs/broker/url_policy.o"
-installer_asm=$(cygpath -m "$inputs/http/kfc-http-installer.elf")
+installer_asm=$(to_tool_path "$inputs/http/kfc-http-installer.elf")
 cat > "$inputs/broker/ps5_helper_blob.S" <<EOF
 .section .rodata
 .balign 16
@@ -82,7 +109,7 @@ PS5_PAYLOAD_SDK="$sdk" sh "$shop/tooling/prospero-clang18" \
     -c "$inputs/broker/ps5_helper_blob.S" \
     -o "$inputs/broker/ps5_helper_blob.o"
 broker_archive="$inputs/broker/libkfc-store-broker.a"
-llvm-ar rcs "$broker_archive" \
+"$llvm_ar" rcs "$broker_archive" \
     "$inputs/broker/broker.o" "$inputs/broker/transport.o" \
     "$inputs/broker/ps5_backend.o" "$inputs/broker/ps5_helper.o" \
     "$inputs/broker/ps5_session_files.o" \
@@ -108,7 +135,7 @@ PS5_PAYLOAD_SDK="$sdk" sh "$shop/tooling/prospero-clang18" \
     -c "$shop/self-updater/self_update_sha256.c" \
     -o "$inputs/resident/sha256.o"
 helper="$inputs/resident/kfc-resident-store-broker.elf"
-PATH="/clang64/bin:$PATH" "$sdk/bin/prospero-clang" \
+PATH="${tool_path_prefix}$PATH" "$sdk/bin/prospero-clang" \
     -Wl,--gc-sections -Wl,--build-id=none \
     -o "$helper" \
     "$inputs/resident/main.o" "$inputs/resident/store_queue_snapshot.o" \
@@ -122,7 +149,7 @@ PATH="/clang64/bin:$PATH" "$sdk/bin/prospero-clang" \
     "$sdk/target/lib/libunwind.a" "$sdk/target/lib/libpthread.a" \
     -L"$sdk/target/lib" -lSceHttp -lSceSsl -lSceNet -lSceNetCtl
 "$sdk/bin/prospero-strip" "$helper"
-if llvm-readelf -Ws "$helper" | \
+if "$llvm_readelf" -Ws "$helper" | \
     grep -Eq 'UND[[:space:]]+(arc4random_buf|sceNetBind|sceNetListen)([[:space:]]|$)'; then
     echo "Resident helper has an unverified runtime import" >&2
     exit 2
@@ -133,12 +160,13 @@ python3 "$resident/verify-elf.py" "$helper" \
 PS5_PAYLOAD_SDK="$sdk" sh "$shop/tooling/prospero-clang18" \
     -fPIC -c "$project/tools/libSceCommonDialog.c" \
     -o "$inputs/stubs/libSceCommonDialog.o"
-ld.lld -m elf_x86_64 --shared -soname libSceCommonDialog.sprx \
+"$lld_bin" -m elf_x86_64 --shared -soname libSceCommonDialog.sprx \
     -o "$inputs/stubs/libSceCommonDialog.so" \
     "$inputs/stubs/libSceCommonDialog.o"
 
 "$sdk/bin/prospero-cmake" -S "$project" -B "$out" -G Ninja \
     -D_store_node_executable:FILEPATH="$node_for_cmake" \
+    -DCMAKE_OBJCOPY="$sdk/bin/prospero-objcopy" \
     -DCMAKE_BUILD_TYPE=Release \
     -DHOMEBREW_TAB_STORE_PUBLIC_BUILD=ON \
     -DONIONHEN_SOURCE_DIR="$onion_source" \
@@ -180,29 +208,33 @@ ld.lld -m elf_x86_64 --shared -soname libSceCommonDialog.sprx \
 
 # Fail if the intended public compile definition or isolated broker archive
 # was silently ignored by the selected CMake profile.
-python3 - "$out" "$(cygpath -m "$broker_archive")" <<'PY'
+python3 - "$out" "$(to_tool_path "$broker_archive")" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 out = Path(sys.argv[1])
-broker_windows = sys.argv[2]
+broker_path = sys.argv[2]
 commands = json.loads((out / "compile_commands.json").read_text())
 shell = [item for item in commands if item["file"].endswith("/source/shellui/main.cpp")]
 if len(shell) != 1 or "-DHBT_STORE_PUBLIC_BUILD=1" not in shell[0]["command"]:
     raise SystemExit("Public ShellUI compile definition is missing")
 cache = (out / "CMakeCache.txt").read_text()
-if f"HOMEBREW_TAB_STORE_BROKER_ARCHIVE:FILEPATH={broker_windows}" not in cache:
+if f"HOMEBREW_TAB_STORE_BROKER_ARCHIVE:FILEPATH={broker_path}" not in cache:
     raise SystemExit("The isolated public broker archive override was ignored")
 if "inputs/broker/libkfc-store-broker.a" not in (out / "build.ninja").read_text():
     raise SystemExit("The isolated public broker archive is not linked")
 PY
 
-# The PS5 linker wrapper expands objects via cmd.exe. Keep its argument list
-# below that limit with the same locally built spawn shim used by build.ps1.
-/clang64/bin/cc -Wall -Wextra -Werror -O2 \
-    "$root/scripts/prospero-lld-spawn.c" -o "$out/prospero-lld.exe"
-PATH="$out:$PATH" cmake --build "$out" --target HomebrewTab --parallel 4
+if is_windows_host; then
+    # The PS5 linker wrapper expands objects via cmd.exe. Keep its argument list
+    # below that limit with the same locally built spawn shim used by build.ps1.
+    /clang64/bin/cc -Wall -Wextra -Werror -O2 \
+        "$root/scripts/prospero-lld-spawn.c" -o "$out/prospero-lld.exe"
+    PATH="$out:$PATH" cmake --build "$out" --target HomebrewTab --parallel 4
+else
+    cmake --build "$out" --target HomebrewTab --parallel "$(nproc 2>/dev/null || echo 4)"
+fi
 
 python3 "$project/tools/check_store_public_artifacts.py" \
     "$out/HomebrewTabShell.elf" "$out/HomebrewTab.elf" \

@@ -13,7 +13,10 @@ fi
 mkdir -p "$out"
 
 export PS5_PAYLOAD_SDK="$sdk"
-PATH="$sdk/win:/clang64/bin:$PATH" \
+extra_path="$sdk/bin"
+[[ -d "$sdk/win" ]] && extra_path="$sdk/win:$extra_path"
+[[ -d /clang64/bin ]] && extra_path="$extra_path:/clang64/bin"
+PATH="$extra_path:$PATH" \
     sh "$root/apps/kfc-shop/native/tooling/prospero-clang18" \
     -std=c11 -Os -Wall -Wextra -Werror -Wno-visibility -D_BSD_SOURCE \
     -L"$sdk/target/lib" -L"$sdk/target/user/homebrew/lib" \

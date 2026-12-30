@@ -1,0 +1,230 @@
+name: Build PS5 Native KFC Store (14.23-14.42)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
+      LLVM_CONFIG: /usr/bin/llvm-config-18
+      ONIONHEN_COMMIT: 286de65a797f6420dbb84da1d201704d9c70bf6a
+      JANSSON_VER: "2.14"
+      LIBSODIUM_VER: "1.0.19"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build dependencies (clang-18 / lld-18 / cmake / ninja)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 \
+            lld-18 \
+            llvm-18 \
+            llvm-18-dev \
+            cmake \
+            ninja-build \
+            build-essential \
+            binutils \
+            python3 \
+            curl \
+            unzip \
+            git \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            ca-certificates
+          mkdir -p "$HOME/bin"
+          ln -sf /usr/bin/llvm-config-18 "$HOME/bin/llvm-config"
+          ln -sf /usr/bin/ld.lld-18 "$HOME/bin/ld.lld"
+          ln -sf /usr/bin/llvm-ar-18 "$HOME/bin/llvm-ar"
+          ln -sf /usr/bin/llvm-readelf-18 "$HOME/bin/llvm-readelf"
+          ln -sf /usr/bin/llvm-objcopy-18 "$HOME/bin/llvm-objcopy"
+          ln -sf /usr/bin/llvm-strip-18 "$HOME/bin/llvm-strip"
+          ln -sf /usr/bin/llvm-nm-18 "$HOME/bin/llvm-nm"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Install PS5 Payload SDK (v0.50 base + HEAD source with clang-18 crt1.o)
+        run: |
+          set -euo pipefail
+          curl -fSL -o /tmp/ps5-payload-sdk.zip \
+            https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip
+          sudo mkdir -p /opt
+          sudo unzip -q -o /tmp/ps5-payload-sdk.zip -d /opt
+          sudo chown -R "$(id -u):$(id -g)" "$PS5_PAYLOAD_SDK"
+
+          # Overlay ps5-payload-dev/sdk HEAD compiled from source with clang-18 / lld-18
+          # (includes 14.00-14.42 kernel offsets and fixes the clang-22 crt1.o crash on 14.23)
+          git clone --depth=1 https://github.com/ps5-payload-dev/sdk.git /tmp/ps5-sdk-src
+          SDK_HEAD=$(git -C /tmp/ps5-sdk-src rev-parse --short HEAD)
+          echo "SDK HEAD commit: $SDK_HEAD"
+          echo "SDK_HEAD=$SDK_HEAD" >> "$GITHUB_ENV"
+          make -C /tmp/ps5-sdk-src install \
+            DESTDIR="$PS5_PAYLOAD_SDK" \
+            LLVM_CONFIG="$LLVM_CONFIG"
+
+      - name: Verify crt1.o (__kernel_init size and clang-18 compiler)
+        run: |
+          set -euo pipefail
+          CRT1="$PS5_PAYLOAD_SDK/target/lib/crt1.o"
+          readelf -sW "$CRT1" | grep __kernel_init
+          readelf -p .comment "$CRT1" || true
+          SIZE=$(readelf -sW "$CRT1" | awk '$4 == "FUNC" && $8 == "__kernel_init" {print $3; exit}')
+          echo "__kernel_init size = ${SIZE} bytes"
+          if [ -z "$SIZE" ] || [ "$SIZE" -lt 3000 ]; then
+            echo "ERROR: __kernel_init size (${SIZE:-0}) is too small (< 3000); clang-18 crt1.o build failed!" >&2
+            exit 1
+          fi
+
+      - name: Cache PS5 homebrew libs (jansson + libsodium)
+        id: cache-hb
+        uses: actions/cache@v4
+        with:
+          path: /opt/ps5-payload-sdk/target/user/homebrew
+          key: ps5-hb-jansson-${{ env.JANSSON_VER }}-sodium-${{ env.LIBSODIUM_VER }}-${{ env.SDK_HEAD }}
+
+      - name: Cross-compile jansson and libsodium for PS5 Payload SDK
+        if: steps.cache-hb.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          source "$PS5_PAYLOAD_SDK/toolchain/prospero.sh"
+          mkdir -p /tmp/hb-build
+          cd /tmp/hb-build
+
+          # 1. jansson
+          curl -fSL -o "jansson-${JANSSON_VER}.tar.gz" \
+            "https://github.com/akheron/jansson/releases/download/v${JANSSON_VER}/jansson-${JANSSON_VER}.tar.gz"
+          tar -xzf "jansson-${JANSSON_VER}.tar.gz"
+          (
+            cd "jansson-${JANSSON_VER}"
+            ./configure --prefix="${PREFIX}" --host=x86_64-pc-freebsd \
+              --enable-static --disable-shared
+            make -j"$(nproc)"
+            make install
+          )
+
+          # 2. libsodium
+          curl -fSL -o "libsodium-${LIBSODIUM_VER}.tar.gz" \
+            "https://download.libsodium.org/libsodium/releases/libsodium-${LIBSODIUM_VER}.tar.gz"
+          tar -xzf "libsodium-${LIBSODIUM_VER}.tar.gz"
+          SODIUM_DIR=$(find . -maxdepth 1 -type d -name 'libsodium*' | head -n 1)
+          (
+            cd "$SODIUM_DIR"
+            ./configure --prefix="${PREFIX}" --host=x86_64-pc-freebsd \
+              --enable-static --disable-shared
+            make -j"$(nproc)"
+            make install
+          )
+
+          "${PS5_CROSS_FIX_ROOT}" "${DESTDIR}/${PREFIX}"
+          ls -la "$PS5_PAYLOAD_SDK/target/user/homebrew/include/jansson.h" \
+                 "$PS5_PAYLOAD_SDK/target/user/homebrew/include/sodium.h" \
+                 "$PS5_PAYLOAD_SDK/target/user/homebrew/lib/libjansson.a" \
+                 "$PS5_PAYLOAD_SDK/target/user/homebrew/lib/libsodium.a"
+
+      - name: Checkout pinned OnionHEN v1.0.0-beta2 source
+        run: |
+          set -euo pipefail
+          ONION_DIR="/tmp/onionhen-v1-homebrew"
+          git clone https://github.com/aydencharles/onionHEN.git "$ONION_DIR"
+          git -C "$ONION_DIR" checkout "$ONIONHEN_COMMIT"
+          echo "ONIONHEN_SOURCE_DIR=$ONION_DIR/source" >> "$GITHUB_ENV"
+
+      - name: Build NativeStore.elf (PS5 14.23-14.42)
+        run: |
+          set -euo pipefail
+          bash client/apps/native-store-client/tools/build-store-public.sh
+          OUT="client/apps/native-store-client/build-store-public"
+          ls -lh "$OUT/NativeStore.elf" "$OUT/HomebrewTabShell.elf" "$OUT/store-public-build.json"
+          cat "$OUT/store-public-build.json"
+
+          # Verify ELF headers, clang-18 compiler comment, and __kernel_init size
+          for elf in \
+            "$OUT/NativeStore.elf" \
+            "$OUT/HomebrewTabShell.elf" \
+            "$OUT/inputs/resident/kfc-resident-store-broker.elf" \
+            "$OUT/inputs/http/kfc-http-installer.elf"; do
+            echo "=== Inspecting $elf ==="
+            readelf -h "$elf" | grep -E 'Class:|Machine:|Type:|Entry point'
+            readelf -p .comment "$elf" || true
+          done
+
+          (cd "$OUT" && sha256sum NativeStore.elf > NativeStore.elf.sha256)
+          cat "$OUT/NativeStore.elf.sha256"
+
+      - name: Build optional StoreRnpsProbe.elf diagnostic
+        run: |
+          set -euo pipefail
+          bash client/apps/store-rnps-probe/build.sh
+          ls -lh client/apps/store-rnps-probe/build/StoreRnpsProbe.elf*
+
+      - name: Package standalone backend archives
+        run: |
+          set -euo pipefail
+          cd backend
+          node scripts/check-release.js
+          npm run release:source
+          VER=$(node -p "require('./package.json').version")
+          NAME="native-store-public-v${VER}"
+          python3 - "$NAME" <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import Path, PurePosixPath
+          name = sys.argv[1]
+          archive = Path('../releases') / f'{name}.tar.gz'
+          output = Path('../releases') / f'{name}.zip'
+          with tarfile.open(archive, 'r:gz') as src, zipfile.ZipFile(output, 'w') as dst:
+              for m in src.getmembers():
+                  if not m.isfile():
+                      continue
+                  payload = src.extractfile(m).read()
+                  info = zipfile.ZipInfo(m.name, date_time=(2026, 1, 1, 0, 0, 0))
+                  info.external_attr = 0o100644 << 16
+                  dst.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+          PY
+          (cd ../releases && sha256sum "${NAME}.zip" > "${NAME}.zip.sha256")
+          ls -lh ../releases/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5-native-kfc-store-14.23-14.42
+          path: |
+            client/apps/native-store-client/build-store-public/NativeStore.elf
+            client/apps/native-store-client/build-store-public/NativeStore.elf.sha256
+            client/apps/native-store-client/build-store-public/store-public-build.json
+            client/apps/store-rnps-probe/build/StoreRnpsProbe.elf
+            client/apps/store-rnps-probe/build/StoreRnpsProbe.elf.sha256
+            releases/native-store-public-*
+          if-no-files-found: error
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: PS5 Native KFC Store ${{ github.ref_name }} (PS5 14.23-14.42)
+          generate_release_notes: true
+          files: |
+            client/apps/native-store-client/build-store-public/NativeStore.elf
+            client/apps/native-store-client/build-store-public/NativeStore.elf.sha256
+            client/apps/native-store-client/build-store-public/store-public-build.json
+            client/apps/store-rnps-probe/build/StoreRnpsProbe.elf
+            client/apps/store-rnps-probe/build/StoreRnpsProbe.elf.sha256
+            releases/native-store-public-*
