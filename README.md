@@ -9,7 +9,7 @@ A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https:
 ## What's new in this 14.23–14.42 port
 
 - **PS5 14.23–14.42 (ElNino) support:** Built against `ps5-payload-dev/sdk` HEAD with `clang-18` / `lld-18` `crt1.o` (`0x1400`–`0x1442` kernel offsets, `KERNEL_OFFSET_VMSPACE_VM_PMAP = 0x2e8`).
-- **Native PS5 Media Tab App (`KFCS00001` — *KFC Store*):** Automatically installs a **KFC Store** shortcut in your PS5 **Media** tab (also reachable from any PC/phone at `http://<PS5-IP>:4179/`). Add, edit, delete, test, and **live-switch between saved Store servers with no PS5 reboot needed** — **no FTP needed**.
+- **Native PS5 Media Tab App (`KFCS00001` — *KFC Store*):** Automatically installs a **KFC Store** shortcut in your PS5 **Media** tab (also reachable from any PC/phone at `http://<PS5-IP>:4178/`). Add, edit, delete, test, and **live-switch between saved Store servers with no PS5 reboot needed** — **no FTP needed**.
 - **Passwordless open-download mode:** Leave the password blank during backend setup to allow anyone on your LAN to browse & download immediately with zero login wall.
 - **Live loading & wait notifications:** Shows clear PS5 notifications from the second you send `NativeStore.elf` (*Loading... Please wait* → *Injecting...* → *Hook armed. Loading catalog...* → *Ready! Open PlayStation Store now.*).
 - **Full LAN download speeds on Windows:** Bumped default speed limit from `10 Mb/s` → **`1000 Mb/s`** (up to `10000 Mb/s` uncapped) and fixed the Windows `15.6 ms` timer bug that previously capped transfers around ~12 MB/s.
@@ -35,7 +35,7 @@ A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https:
 2. Run **ElNino** + **`elfldr`** (port `9021`).
 3. Send **`NativeStore.elf`** to `<PS5-IP>:9021`.
    - `NativeStore.elf` automatically installs the **KFC Store** app in the PS5 **Media** tab and injects into `SceShellUI` (then exits cleanly — this is normal, it won't stay listed in Active Payloads).
-4. **First time only:** Open **KFC Store** in the PS5 **Media** tab (or open `http://<PS5-IP>:4179/` on your PC/phone), enter a name and your PC's LAN IP (e.g. `192.168.1.50`), and click **Save & Use**.
+4. **First time only:** Open **KFC Store** in the PS5 **Media** tab (or open `http://<PS5-IP>:4178/` on your PC/phone), enter a name and your PC's LAN IP (e.g. `192.168.1.50`), and click **Save & Use**.
 5. Wait for the PS5 notification:
    - **`KFC Store: Catalog ready! Open PlayStation Store.`**
 6. Open the **PlayStation Store** — your self-hosted catalog will load inside the native Store UI.
@@ -44,7 +44,7 @@ A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https:
 
 ## Managing Sources & Speeds
 
-- **On your PS5 (or LAN browser):** Open **KFC Store** in the **Media** tab (or `http://<PS5-IP>:4179/`) anytime to add, edit, delete, health-test, or live-switch between multiple Store servers. Switching reloads the helper live with **no PS5 reboot needed** — just wait for *"New source ready!"* and reopen PlayStation Store.
+- **On your PS5 (or LAN browser):** Open **KFC Store** in the **Media** tab (or `http://<PS5-IP>:4178/`) anytime to add, edit, delete, health-test, or live-switch between multiple Store servers. Switching reloads the helper live with **no PS5 reboot needed** — just wait for *"New source ready!"* and reopen PlayStation Store.
 - **On your PC backend:** Open **`http://<your-PC-IP>:4178/admin`** to rescan PKG folders, edit the Store layout, approve consoles, monitor downloads, or raise per-console speeds up to **`10000 Mb/s`** (uncapped).
 
 ---
