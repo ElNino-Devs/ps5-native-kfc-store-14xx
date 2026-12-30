@@ -2,7 +2,7 @@
 #include "store_sources_manager.hpp"
 #include "store_public_origin.hpp"
 
-#include <cJSON.h>
+#include <cJSON.hpp>
 
 #include <arpa/inet.h>
 #include <cerrno>
