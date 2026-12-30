@@ -86,7 +86,7 @@ custom folders, and optional artwork.
   flexible designs and checks whether they fit the native Store before
   publishing.
 - Stable console IDs with passwordless enrollment. New consoles can be approved
-  automatically, with a default **10 Mb/s** download limit. An administrator can
+  automatically, with a default **1000 Mb/s** download limit. An administrator can
   change approval, speed, permissions, and groups for each console.
 - Automatic recursive PKG discovery from named folders in `config.json`. The
   scanner reads embedded metadata, groups base games, updates, and add-ons,

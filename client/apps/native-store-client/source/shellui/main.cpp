@@ -4677,7 +4677,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     const std::uint64_t started = monotonic_ms();
     while (!live && started) {
       const std::uint64_t now = monotonic_ms();
-      if (!now || now < started || now - started >= 5000) break;
+      if (!now || now < started || now - started >= 20000) break;
       usleep(100000);
       live = g_store_live_visual.startup_snapshot(monotonic_ms());
     }
@@ -10377,7 +10377,7 @@ void keep_alive(bool allow_store_helper = false,
         g_store_helper_control_ready.store(true, std::memory_order_release);
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
         if (g_store_launch_notification.catalog_ready())
-          send_store_launch_notification("KFC Store: Catalog ready.");
+          send_store_launch_notification("KFC Store: Catalog ready! Open PlayStation Store.");
 #endif
       } else {
         // The Store may only use a recent successful live reply. A failed,
@@ -11701,6 +11701,73 @@ void keep_alive(bool allow_store_helper = false,
   }
 }
 
+#if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN && \
+    defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+std::string prompt_first_run_store_origin(bool &cancelled) {
+  cancelled = false;
+  status("first_run_prompting");
+  const auto notify = [](const char *msg) {
+#if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
+    send_store_launch_notification(msg);
+#else
+    (void)msg;
+#endif
+  };
+  homebrew_tab::Ps5StoreImePlatform ime;
+  if (!ime.prepare()) return {};
+  for (unsigned attempt = 0; attempt < 5; ++attempt) {
+    notify(attempt == 0
+        ? "KFC Store: First-time setup — enter backend IP:port."
+        : "KFC Store: Could not reach server. Try again.");
+    std::array<std::uint16_t, 129> buffer{};
+    if (!ime.open(u"KFC Store Server (IP:port or https://...)",
+                  buffer.data(), 128, false)) {
+      return {};
+    }
+    auto result = homebrew_tab::StorePromptResult::open;
+    for (unsigned poll = 0; poll < 2400 &&
+         result == homebrew_tab::StorePromptResult::open; ++poll) {
+      usleep(50000);
+      result = ime.poll();
+    }
+    if (result == homebrew_tab::StorePromptResult::open) {
+      ime.close();
+      return {};
+    }
+    if (result == homebrew_tab::StorePromptResult::cancelled) {
+      cancelled = true;
+      notify("KFC Store: Setup cancelled. Resend ELF to retry.");
+      return {};
+    }
+    if (result != homebrew_tab::StorePromptResult::accepted) return {};
+
+    std::string entered;
+    for (std::uint16_t ch : buffer) {
+      if (ch == 0) break;
+      if (ch < 0x20u || ch > 0x7eu) {
+        entered.clear();
+        break;
+      }
+      entered.push_back(static_cast<char>(ch));
+    }
+    const std::string normalized =
+        homebrew_tab::normalize_user_store_origin_input(entered);
+    if (normalized.empty()) {
+      notify("KFC Store: Invalid address. Enter IP:port.");
+      continue;
+    }
+    if (!homebrew_tab::probe_store_origin_health(normalized)) continue;
+    if (!homebrew_tab::save_public_store_origin(normalized)) {
+      notify("KFC Store: Failed to save server address.");
+      return {};
+    }
+    notify("KFC Store: Server connected & saved!");
+    return normalized;
+  }
+  return {};
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -11748,7 +11815,19 @@ int main() {
 #if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
   g_store_origin = homebrew_tab::read_public_store_origin();
-  if (g_store_origin.empty() || !homebrew_tab::ensure_native_store_origin(
+  if (g_store_origin.empty()) {
+    bool first_run_cancelled = false;
+    g_store_origin = prompt_first_run_store_origin(first_run_cancelled);
+    if (g_store_origin.empty()) {
+      status(first_run_cancelled ? "first_run_cancelled"
+                                 : "store_origin_unconfigured");
+#if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
+      if (!first_run_cancelled) notify_store_startup_failure();
+#endif
+      return 1;
+    }
+  }
+  if (!homebrew_tab::ensure_native_store_origin(
           "/user/data/KfcStoreRuntime", g_store_origin)) {
     status("store_origin_unconfigured");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
@@ -12070,8 +12149,8 @@ int main() {
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   if (g_store_launch_notification.hook_armed())
     send_store_launch_notification(kfchen_broker_mode ?
-        "KFC Store: KFCHen hooks attached." :
-        "KFC Store: Payload loaded; Store hook armed.");
+        "KFC Store: KFCHen hooks attached. Loading catalog..." :
+        "KFC Store: Hook armed. Loading catalog...");
 #endif
   keep_alive(marker_published, kfchen_broker_mode);
   return 0;

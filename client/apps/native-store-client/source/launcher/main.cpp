@@ -501,6 +501,10 @@ int main() {
     close(lock_fd);
     return 1;
   }
+  struct stat origin_stat{};
+  const bool first_run_setup =
+      lstat("/data/kfcstore/server-origin.txt", &origin_stat) != 0;
+  if (first_run_setup) (void)unlink("/data/HomebrewTabRuntime/status.txt");
   write_launcher_stage("injecting", shell_pid, generation, live_broker);
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
@@ -516,8 +520,11 @@ int main() {
   write_launcher_stage("inject_returned", shell_pid, generation, live_broker);
 
   // The ShellUI component writes this marker only after its hooks commit.
-  // An injection that merely returned from ptrace is not considered ready.
-  for (int attempt = 0; attempt < 40; ++attempt) {
+  // Allow extra time on first run while the user enters the server IP on the
+  // PS5 keyboard, and clear the attempt marker if setup was cancelled so the
+  // user can resend NativeStore.elf without rebooting.
+  const int max_ready_attempts = first_run_setup ? 720 : 60;
+  for (int attempt = 0; attempt < max_ready_attempts; ++attempt) {
     if (!same_shell(shell_pid, generation)) {
       write_launcher_stage("shell_restarted", shell_pid, generation,
                            live_broker);
@@ -534,10 +541,29 @@ int main() {
       close(lock_fd);
       return 0;
     }
+    if (first_run_setup && attempt > 4 && (attempt % 4) == 0) {
+      const int sfd = open("/data/HomebrewTabRuntime/status.txt",
+                           O_RDONLY | O_NOFOLLOW);
+      if (sfd >= 0) {
+        char status_buf[64]{};
+        const ssize_t n = read(sfd, status_buf, sizeof(status_buf) - 1);
+        close(sfd);
+        if (n > 0 &&
+            (std::strncmp(status_buf, "first_run_cancelled", 19) == 0 ||
+             std::strncmp(status_buf, "store_origin_unconfigured", 25) == 0)) {
+          (void)unlink(kAttemptPid);
+          write_launcher_stage("first_run_cancelled", shell_pid, generation,
+                               live_broker);
+          close(lock_fd);
+          return 1;
+        }
+      }
+    }
     usleep(250000);
   }
+  if (first_run_setup) (void)unlink(kAttemptPid);
   write_launcher_stage("ready_timeout", shell_pid, generation, live_broker);
-  LOG_ERROR("HomebrewTabShell did not report ready within 10 seconds");
+  LOG_ERROR("HomebrewTabShell did not report ready within timeout");
   close(lock_fd);
   return 1;
 }

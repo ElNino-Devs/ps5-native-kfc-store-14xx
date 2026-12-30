@@ -190,7 +190,7 @@ function startSetup(onComplete, openBrowser) {
             packageDirectories: (current.packageDirectories || []).map(row => row.path),
             artworkDirectory: current.artworkDirectories?.[0]?.path || "",
             autoApproveConsoles: current.autoApproveConsoles ?? true,
-            defaultSpeedLimitMbps: current.defaultSpeedLimitMbps || 10 },
+            defaultSpeedLimitMbps: current.defaultSpeedLimitMbps || 1000 },
           homeDirectory: os.homedir(), platform: process.platform });
       }
       if (req.method !== "POST" || !route.startsWith("/api/setup/"))
@@ -272,7 +272,7 @@ function startSetup(onComplete, openBrowser) {
           scan: current.scan || { enabled: true, intervalSeconds: 10,
             settleSeconds: 15, maxDepth: 10 },
           autoApproveConsoles: input.autoApproveConsoles === true,
-          defaultSpeedLimitMbps: Number(input.defaultSpeedLimitMbps) || 10 };
+          defaultSpeedLimitMbps: Number(input.defaultSpeedLimitMbps) || 1000 };
         const destination = configFile();
         const temporary = `${destination}.${process.pid}.setup.tmp`;
         fs.writeFileSync(temporary, JSON.stringify(candidate, null, 2) + "\n",

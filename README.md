@@ -56,7 +56,7 @@ These measurements are from one console, not a startup-time guarantee.
 - Lets an administrator rename, reorder, show, or hide compatible tabs and
   shelves, and choose which games appear in the original Store views.
 - Creates a console ID automatically, with optional group permissions and a
-  default 10 Mb/s download speed limit that an administrator can change.
+  default 1000 Mb/s download speed limit that an administrator can change.
 - Serves signed package downloads and reports install and queue status to the
   native client.
 - Finds PS4 and PS5 PKGs in folders you configure, reads their embedded
