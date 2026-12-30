@@ -178,17 +178,21 @@ jobs:
       - name: Package standalone backend archives
         run: |
           set -euo pipefail
-          cd backend
-          node scripts/check-release.js
-          npm run release:source
-          VER=$(node -p "require('./package.json').version")
+          (
+            cd backend
+            node scripts/check-release.js
+            npm run release:source
+          )
+          VER=$(node -p "require('./backend/package.json').version")
           NAME="native-store-public-v${VER}"
+          mkdir -p releases
+          cp ../releases/"${NAME}".tar.gz* releases/
           python3 - "$NAME" <<'PY'
           import sys, tarfile, zipfile
-          from pathlib import Path, PurePosixPath
+          from pathlib import Path
           name = sys.argv[1]
-          archive = Path('../releases') / f'{name}.tar.gz'
-          output = Path('../releases') / f'{name}.zip'
+          archive = Path('releases') / f'{name}.tar.gz'
+          output = Path('releases') / f'{name}.zip'
           with tarfile.open(archive, 'r:gz') as src, zipfile.ZipFile(output, 'w') as dst:
               for m in src.getmembers():
                   if not m.isfile():
@@ -198,8 +202,8 @@ jobs:
                   info.external_attr = 0o100644 << 16
                   dst.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
           PY
-          (cd ../releases && sha256sum "${NAME}.zip" > "${NAME}.zip.sha256")
-          ls -lh ../releases/
+          (cd releases && sha256sum "${NAME}.zip" > "${NAME}.zip.sha256")
+          ls -lh releases/
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
