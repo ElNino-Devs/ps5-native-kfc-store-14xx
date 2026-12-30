@@ -99,7 +99,7 @@ button:disabled{opacity:.5;cursor:default}
   </section>
 </div>
 <script>
-var state = { sources: [], activeUrl: '', runningUrl: '', needsReboot: false, hookArmed: false, catalogReady: false };
+var state = { sources: [], activeUrl: '', runningUrl: '', switching: false, hookArmed: false, catalogReady: false };
 var editingId = null;
 
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
@@ -128,8 +128,8 @@ function render(){
   if (state.catalogReady){ pc.textContent = 'Catalog: Ready'; pc.className = 'pill ok'; }
   else { pc.textContent = state.activeUrl ? 'Catalog: Loading...' : 'Catalog: No Source'; pc.className = 'pill'; }
 
-  if (state.needsReboot){
-    showBanner('warn', 'Active source changed! Reboot your PS5 and resend NativeStore.elf to connect to ' + state.activeUrl);
+  if (state.switching){
+    showBanner('info', 'Switching live to ' + state.activeUrl + ' — please wait for "New source ready!" notification, then reopen PlayStation Store. No reboot needed!');
   } else if (!state.activeUrl){
     showBanner('info', 'No Store source configured yet. Add your PC/NAS server IP below and press Save & Use!');
   }
@@ -148,7 +148,7 @@ function render(){
       + '<div class="card-info">'
       + '<div class="card-title">' + esc(s.name)
       + (isRunning ? ' <span class="tag live">Running</span>' : '')
-      + (isActive && !isRunning ? ' <span class="tag pending">Next Boot</span>' : '')
+      + (isActive && !isRunning ? ' <span class="tag pending">Switching...</span>' : '')
       + (isActive && isRunning ? ' <span class="tag">Active</span>' : '')
       + '</div>'
       + '<div class="card-url">' + esc(s.url) + '</div>'
@@ -202,15 +202,15 @@ async function saveSource(activate){
       cancelEdit();
       state = res;
       render();
-      if (!state.needsReboot) showBanner('ok', 'Source updated!');
+      if (!state.switching) showBanner('ok', 'Source updated!');
     } else {
       var res2 = await api('/api/sources/add', { name: name, url: url, activate: activate });
       document.getElementById('inName').value = '';
       document.getElementById('inUrl').value = '';
       state = res2;
       render();
-      if (!state.needsReboot){
-        showBanner('ok', activate ? 'Source saved and activated! Watch for "Catalog ready" then open PlayStation Store.' : 'Source saved.');
+      if (!state.switching){
+        showBanner('ok', activate ? 'Source saved and activated! Watch for "Ready!" notification then open PlayStation Store.' : 'Source saved.');
       }
     }
   } catch(e){
@@ -221,7 +221,7 @@ async function activateSource(id){
   try {
     state = await api('/api/sources/activate', { id: id });
     render();
-    if (!state.needsReboot) showBanner('ok', 'Source activated! Watch for "Catalog ready" then open PlayStation Store.');
+    if (!state.switching) showBanner('ok', 'Source activated! Watch for "Ready!" notification then open PlayStation Store.');
   } catch(e){
     showBanner('err', e.message);
   }

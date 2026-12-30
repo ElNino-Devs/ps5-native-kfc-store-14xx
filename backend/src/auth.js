@@ -46,8 +46,7 @@ function tokenFor(secret, epoch) {
 function createAuth(state, config) {
   const adminPassword = readPasswordRecord(config.adminCredentialsFile ||
     path.join(config.dataDirectory, "admin-password.json"));
-  if (!adminPassword && !config.adminToken)
-    throw new Error("Admin password is not set. Run first-time setup on this computer.");
+  const openAccess = config.openAccess === true || (!adminPassword && !config.adminToken);
   const adminSessions = new Map();
   const loginAttempts = new Map();
   function permissions(row) {
@@ -62,14 +61,15 @@ function createAuth(state, config) {
     const now = Date.now();
     const recent = Object.values(state.read().consoles).filter(row =>
       row.requester === requester && now - row.createdAt < 15 * 60 * 1000).length;
-    if (recent >= 5 || Object.keys(state.read().consoles).length >= 1000)
+    if (recent >= 200 || Object.keys(state.read().consoles).length >= 10000)
       throw Object.assign(new Error("Too many console identities"), { status: 429 });
     const consoleId = crypto.randomUUID();
     const consoleSecret = "kfcd_" + crypto.randomBytes(32).toString("base64url");
     state.update(data => {
       data.consoles[consoleId] = { consoleId, secretHash: hash(consoleSecret),
         tokenHash: "", tokenExpiresAt: 0, tokenEpoch: 1, requester,
-        createdAt: now, lastSeenAt: now, approved: config.autoApproveConsoles,
+        createdAt: now, lastSeenAt: now,
+        approved: openAccess ? true : config.autoApproveConsoles,
         revoked: false, speedLimitMbps: config.defaultSpeedLimitMbps,
         permissions: ["catalog.read", "package.download"], groups: [] };
     });
@@ -108,6 +108,7 @@ function createAuth(state, config) {
       crypto.timingSafeEqual(Buffer.from(token), Buffer.from(config.adminToken));
   }
   function admin(token) {
+    if (openAccess) return true;
     if (legacyAdminToken(token)) return true;
     const expiry = adminSessions.get(hash(String(token || "")));
     if (!expiry) return false;
@@ -115,6 +116,11 @@ function createAuth(state, config) {
     return true;
   }
   function adminLogin(password, remoteAddress) {
+    if (openAccess) {
+      const token = crypto.randomBytes(32).toString("base64url");
+      adminSessions.set(hash(token), Date.now() + ADMIN_SESSION_MS);
+      return { token, expiresAt: new Date(Date.now() + ADMIN_SESSION_MS).toISOString() };
+    }
     const key = hash(String(remoteAddress || "unknown"));
     const now = Date.now();
     const recent = (loginAttempts.get(key) || []).filter(time => now - time < 15 * 60 * 1000);

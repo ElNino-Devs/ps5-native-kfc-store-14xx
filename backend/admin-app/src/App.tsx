@@ -44,9 +44,10 @@ export default function App() {
     setGroups(nextGroups); setSetup(nextSetup); setSignedIn(true); setError('');
   }
   useEffect(() => {
-    if (!getToken()) return;
     void load().catch(cause => {
-      clearToken(); setSignedIn(false); setError(message(cause));
+      if (getToken()) {
+        clearToken(); setSignedIn(false); setError(message(cause));
+      }
     });
   }, []);
   useEffect(() => {

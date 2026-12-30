@@ -270,6 +270,27 @@ bool prepare_runtime_dir() {
   return true;
 }
 
+void send_launcher_notification(const char *message) {
+  if (!message || !*message) return;
+  std::intptr_t address = 0;
+  for (const char *name : {"libkernel_sys.sprx", "libkernel.sprx"}) {
+    const int kernel = get_module_handle(getpid(), name);
+    if (kernel <= 0) continue;
+    address = kernel_dynlib_dlsym(-1, kernel, "sceKernelSendNotificationRequest");
+    if (address > 0x10000 && address < 0x800000000000) break;
+  }
+  if (address <= 0x10000 || address >= 0x800000000000) return;
+  using SendFn = int (*)(int, void *, std::size_t, int);
+  const auto send_fn = reinterpret_cast<SendFn>(address);
+  struct NotificationRequest {
+    std::uint8_t reserved[45];
+    char text[3075];
+  } request{};
+  static_assert(sizeof(request) == 3120);
+  std::snprintf(request.text, sizeof(request.text), "%s", message);
+  (void)send_fn(0, &request, sizeof(request), 0);
+}
+
 int lock_injection() {
   if (mkdir(kStateDir, 0755) != 0 && errno != EEXIST)
     return -1;
@@ -387,6 +408,7 @@ int main() {
   }
 #endif
   LOG_INFO("Runtime firmware profile live=%#x sdk=%#x", live_fw, sdk_fw);
+  send_launcher_notification("KFC Store: Loading... Please wait (~15s).");
 
   // Register the native PS5 Media tab WebApp shortcut (KFCS00001 -> "KFC Store")
   // so users can add, edit, test, and switch Store sources right on the PS5.
@@ -452,6 +474,8 @@ int main() {
   if (marker_matches(kLoadedPid, shell_pid, generation)) {
     LOG_INFO("HomebrewTabShell is already loaded in pid=%d", shell_pid);
     write_launcher_stage("already_ready", shell_pid, generation);
+    send_launcher_notification(
+        "KFC Store: Already running! Open 'KFC Store' in Media tab.");
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \
     ((defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
      (defined(HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT) && HBT_STORE_UNSUPPORTED_BUNDLE_EXPORT))
@@ -507,6 +531,7 @@ int main() {
     return 1;
   }
   write_launcher_stage("injecting", shell_pid, generation, live_broker);
+  send_launcher_notification("KFC Store: Injecting into Store... Please wait.");
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
            shell_size, shell_pid);

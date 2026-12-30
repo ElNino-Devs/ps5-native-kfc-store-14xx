@@ -573,7 +573,13 @@ void poll_console_identity(std::string_view selected) {
         std::string(selected) + "/api/store/console/poll", {}, request, 1024);
     if (!response.reached) return;
     if (response.status == 404) {
-        device_error = "console_invalid";
+        // Backend wiped/reset its console registry or switched server: clear
+        // the stale identity so the next loop re-enrolls automatically.
+        (void)unlink(console_identity_file);
+        (void)unlink(pairing_file);
+        clear_console_identity_memory();
+        device_error.clear();
+        next_device_poll = std::chrono::steady_clock::now();
         return;
     }
     if (response.status != 200) {
@@ -1033,6 +1039,12 @@ void handle_client(int fd, std::uint8_t nonce[32]) {
     std::uint8_t magic[4]{};
     if (!receive_all(fd, magic, sizeof(magic))) return;
     if (std::memcmp(magic, "KFCQ", 4) == 0) handle_query(fd);
+    else if (std::memcmp(magic, "KFCR", 4) == 0) {
+        clear_session();
+        stop_requested = true;
+        const char ack[4] = {'K', 'F', 'R', '1'};
+        (void)send_all(fd, ack, sizeof(ack));
+    }
     else if (std::memcmp(magic, "KFS1", 4) == 0) {
         const timeval bind_timeout{20, 0};
         (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
@@ -1088,11 +1100,17 @@ int main() {
         device_error = resident::pairing_retry_reason(console_identity_present);
     };
     if (ensure_session_dir() && selected_origin(configured_origin)) {
-        const ConsoleIdentityLoad loaded =
+        ConsoleIdentityLoad loaded =
             load_console_identity(configured_origin);
         if (loaded == ConsoleIdentityLoad::invalid) {
-            device_error = "console_invalid";
-        } else if (loaded == ConsoleIdentityLoad::ready) {
+            // Stale or mismatched console identity (e.g. after a live source
+            // switch): discard it and enroll cleanly with the active server.
+            (void)unlink(console_identity_file);
+            (void)unlink(pairing_file);
+            clear_console_identity_memory();
+            loaded = ConsoleIdentityLoad::absent;
+        }
+        if (loaded == ConsoleIdentityLoad::ready) {
             const auto restored = restore_pairing(configured_origin);
             if (restored == resident::PairingRestore::retry)
                 schedule_saved_pairing_retry();
@@ -1126,6 +1144,22 @@ int main() {
             break;
         }
         if (!bound && !configured_origin.empty()) {
+            if (!console_identity_present && device_id.empty() &&
+                !retry_saved_pairing &&
+                std::chrono::steady_clock::now() >= next_device_poll) {
+                const ConsoleStart started =
+                    start_console_identity(configured_origin);
+                if (started == ConsoleStart::started) {
+                    (void)unlink(pairing_file);
+                    device_error.clear();
+                } else if (started == ConsoleStart::unsupported) {
+                    start_device_pairing(configured_origin);
+                } else {
+                    device_error = "console_unavailable";
+                    next_device_poll = std::chrono::steady_clock::now() +
+                        device_poll_interval;
+                }
+            }
             if (retry_saved_pairing &&
                 std::chrono::steady_clock::now() >= next_saved_pairing_retry) {
                 const auto restored = restore_pairing(configured_origin);

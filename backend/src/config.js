@@ -100,8 +100,11 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   const campaignArtwork = input.campaignArtwork ?? true;
   if (typeof campaignArtwork !== "boolean")
     configError("campaignArtwork must be a boolean");
+  const openAccess = input.openAccess ?? false;
+  if (typeof openAccess !== "boolean")
+    configError("openAccess must be a boolean");
   return {
-    host, port, origin: origin.origin, adminToken,
+    host, port, origin: origin.origin, adminToken, openAccess,
     dataDirectory,
     adminCredentialsFile: path.join(dataDirectory, "admin-password.json"),
     catalogFile: path.resolve(base, input.catalogFile),
@@ -110,7 +113,7 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
     artworkEnrichment, enrichedArtworkDirectory: path.join(dataDirectory, "artwork-enrichment"),
     campaignArtwork, campaignArtworkDirectory: path.join(dataDirectory, "campaign-art"),
     scan: scanConfig(input.scan),
-    autoApproveConsoles: input.autoApproveConsoles,
+    autoApproveConsoles: openAccess ? true : input.autoApproveConsoles,
     defaultSpeedLimitMbps: speed
   };
 }

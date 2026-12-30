@@ -14,12 +14,12 @@
       <p>Choose where your packages live, set an admin password, and tell your PS5 how to reach this computer. The Store finds game details automatically.</p></div>
     <form id="setupForm" class="grid">
       <section class="card">
-        <div class="step"><span>1</span><div><h2>Protect your admin page</h2><p>This password is used to edit your catalog and Store layout.</p></div></div>
+        <div class="step"><span>1</span><div><h2>Admin password (optional)</h2><p>Leave both boxes empty for passwordless open mode — anyone on your LAN can download and manage the Store without logging in.</p></div></div>
         <div class="fields two">
-          <label>Admin password <input id="password" type="password" autocomplete="new-password" minlength="10" required></label>
-          <label>Confirm password <input id="confirmPassword" type="password" autocomplete="new-password" minlength="10" required></label>
+          <label>Admin password (optional) <input id="password" type="password" autocomplete="new-password" placeholder="Leave blank for no password"></label>
+          <label>Confirm password <input id="confirmPassword" type="password" autocomplete="new-password" placeholder="Leave blank for no password"></label>
         </div>
-        <p class="hint">Use at least 10 characters. For remote administration, use HTTPS or a trusted private network.</p>
+        <p class="hint">Set a password only if you want to restrict the browser admin page.</p>
       </section>
       <section class="card">
         <div class="step"><span>2</span><div><h2>Choose your package folders</h2><p>Pick the parent folders that contain all your PS4 and PS5 games. The server scans inside their subfolders too. Add each separate drive or network share that holds packages.</p></div></div>

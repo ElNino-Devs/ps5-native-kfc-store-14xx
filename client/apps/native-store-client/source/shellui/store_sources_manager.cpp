@@ -48,9 +48,10 @@ struct ManagerState {
   std::string active_url;
   std::string running_url;
   std::string pending_initial_url;
+  std::string pending_switch_url;
   bool hook_armed = false;
   bool catalog_ready = false;
-  bool needs_reboot = false;
+  bool switching = false;
   bool started = false;
   unsigned next_id = 1;
   StoreSourcesCallbacks callbacks{};
@@ -219,27 +220,34 @@ bool save_sources_locked() {
   return ok;
 }
 
-void clear_runtime_pairing_for_switch() {
-  // Remove the previous server's runtime selection & pairing so the newly
-  // selected server binds cleanly after the user reboots the PS5.
-  (void)unlink((std::string(kRuntimeDir) + "/server-origin.txt").c_str());
+void prepare_runtime_for_origin(const std::string &url) {
+  // Replace the helper's runtime origin and clear stale pairing/console files
+  // so the reloaded helper enrolls cleanly against the new server with no reboot.
+  (void)mkdir(kRuntimeDir, 0700);
+  (void)chmod(kRuntimeDir, 0700);
   (void)unlink((std::string(kRuntimeDir) + "/pairing.json").c_str());
+  (void)unlink((std::string(kRuntimeDir) + "/console-identity.json").c_str());
+  (void)unlink((std::string(kRuntimeDir) + "/server-origin.txt").c_str());
+  (void)save_public_store_origin(url, kRuntimeDir);
 }
 
-bool activate_url_locked(const std::string &url, bool &switched_needs_reboot) {
-  switched_needs_reboot = false;
+bool activate_url_locked(const std::string &url, bool &live_switch) {
+  live_switch = false;
   if (!save_public_store_origin(url)) return false;
   g_mgr.active_url = url;
   if (g_mgr.running_url.empty()) {
     // First-run activation: wake HomebrewTabShell to arm Store immediately.
     g_mgr.pending_initial_url = url;
-    g_mgr.needs_reboot = false;
+    g_mgr.switching = false;
   } else if (g_mgr.running_url != url) {
-    clear_runtime_pairing_for_switch();
-    g_mgr.needs_reboot = true;
-    switched_needs_reboot = true;
+    // Live hot-switch without PS5 reboot!
+    prepare_runtime_for_origin(url);
+    g_mgr.pending_switch_url = url;
+    g_mgr.switching = true;
+    g_mgr.catalog_ready = false;
+    live_switch = true;
   } else {
-    g_mgr.needs_reboot = false;
+    g_mgr.switching = false;
   }
   return true;
 }
@@ -249,7 +257,7 @@ std::string build_state_json_locked() {
   if (!root) return "{}";
   cJSON_AddStringToObject(root, "activeUrl", g_mgr.active_url.c_str());
   cJSON_AddStringToObject(root, "runningUrl", g_mgr.running_url.c_str());
-  cJSON_AddBoolToObject(root, "needsReboot", g_mgr.needs_reboot);
+  cJSON_AddBoolToObject(root, "switching", g_mgr.switching);
   cJSON_AddBoolToObject(root, "hookArmed", g_mgr.hook_armed);
   cJSON_AddBoolToObject(root, "catalogReady", g_mgr.catalog_ready);
   cJSON *arr = cJSON_AddArrayToObject(root, "sources");
@@ -587,7 +595,7 @@ void handle_client(int fd) {
       reply = build_state_json_locked();
     }
     if (notify_switch)
-      notify_user("KFC Store: Source switched! Reboot PS5 & reload ELF.");
+      notify_user("KFC Store: Switching source... Please wait.");
     send_http(fd, 200, "OK", "application/json; charset=utf-8", reply);
     return;
   }
@@ -633,7 +641,7 @@ void handle_client(int fd) {
       reply = build_state_json_locked();
     }
     if (notify_switch)
-      notify_user("KFC Store: Source updated! Reboot PS5 & reload ELF.");
+      notify_user("KFC Store: Updating source... Please wait.");
     send_http(fd, 200, "OK", "application/json; charset=utf-8", reply);
     return;
   }
@@ -689,7 +697,7 @@ void handle_client(int fd) {
       reply = build_state_json_locked();
     }
     if (notify_switch)
-      notify_user("KFC Store: Source switched! Reboot PS5 & reload ELF.");
+      notify_user("KFC Store: Switching source... Please wait.");
     send_http(fd, 200, "OK", "application/json; charset=utf-8", reply);
     return;
   }
@@ -760,6 +768,8 @@ void store_sources_set_runtime_state(const std::string &running_origin,
   if (!running_origin.empty()) g_mgr.running_url = running_origin;
   g_mgr.hook_armed = hook_armed;
   g_mgr.catalog_ready = catalog_ready;
+  if (catalog_ready && g_mgr.running_url == g_mgr.active_url)
+    g_mgr.switching = false;
 }
 
 std::string store_sources_take_initial_origin() {
@@ -767,6 +777,14 @@ std::string store_sources_take_initial_origin() {
   if (g_mgr.pending_initial_url.empty()) return {};
   std::string out = std::move(g_mgr.pending_initial_url);
   g_mgr.pending_initial_url.clear();
+  return out;
+}
+
+std::string store_sources_take_switch_origin() {
+  std::lock_guard<std::mutex> lock(g_mgr.mutex);
+  if (g_mgr.pending_switch_url.empty()) return {};
+  std::string out = std::move(g_mgr.pending_switch_url);
+  g_mgr.pending_switch_url.clear();
   return out;
 }
 

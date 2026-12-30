@@ -29,4 +29,8 @@ void store_sources_set_runtime_state(const std::string &running_origin,
 // source URL once the user saves & activates one in the Media tab app.
 std::string store_sources_take_initial_origin();
 
+// When switching sources on an already-running session (no reboot needed),
+// returns the newly activated URL for keep_alive() to hot-reload the helper.
+std::string store_sources_take_switch_origin();
+
 } // namespace homebrew_tab

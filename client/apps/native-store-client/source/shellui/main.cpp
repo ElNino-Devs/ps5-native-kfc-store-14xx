@@ -1473,6 +1473,32 @@ template <typename T> bool resolve(int handle, const char *name, T &out) {
   return out != nullptr;
 }
 
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+void stop_resident_helper_for_switch() {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd >= 0) {
+    struct timeval tv{};
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(19179);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, reinterpret_cast<const struct sockaddr *>(&addr),
+                sizeof(addr)) == 0) {
+      const char cmd[4] = {'K', 'F', 'C', 'R'};
+      (void)send(fd, cmd, sizeof(cmd), 0);
+      char ack[4]{};
+      (void)recv(fd, ack, sizeof(ack), 0);
+    }
+    (void)close(fd);
+  }
+  usleep(300000);
+}
+#endif
+
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
 void send_store_launch_notification(const char *message) {
   // Resolve this optional libkernel service at runtime: its absence on an
@@ -9350,10 +9376,11 @@ void keep_alive(bool allow_store_helper = false,
 #endif
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
   const uint64_t helper_start_clock = allow_store_helper ? monotonic_ms() : 0;
-  const uint64_t helper_start_due_ms =
+  uint64_t helper_start_due_ms =
       homebrew_tab::store_helper_start_due_ms(helper_start_clock,
                                                fast_broker_helper);
   bool helper_start_attempted = false;
+  bool source_switch_notify_pending = false;
   unsigned helper_launch_attempts = 0;
   uint64_t last_account_refresh_ms = helper_start_clock;
   bool last_account_signed_in = false;
@@ -9972,6 +9999,42 @@ void keep_alive(bool allow_store_helper = false,
 #endif
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
     const uint64_t account_now = monotonic_ms();
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+    {
+      const std::string switched_origin =
+          homebrew_tab::store_sources_take_switch_origin();
+      if (!switched_origin.empty()) {
+        g_store_origin = switched_origin;
+        stop_resident_helper_for_switch();
+#if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
+        direct_install_lifecycle.before_helper_stop();
+#endif
+#if defined(HBT_STORE_LIVE_VISUAL_LOOPBACK) && HBT_STORE_LIVE_VISUAL_LOOPBACK
+        visual_listener.invalidate();
+#else
+        g_store_live_visual.invalidate();
+#endif
+        g_store_resident_projection_valid = false;
+        g_store_resident_product_count = 0;
+        g_store_resident_category_id.clear();
+        g_store_visual_bytes = 0;
+        g_store_visual_ready = false;
+        g_store_helper_control_ready.store(false, std::memory_order_release);
+        periodic_reader.advance_generation();
+        helper_start_attempted = false;
+        helper_launch_attempts = 0;
+        helper_start_due_ms = account_now ? (account_now + 500u) : 1u;
+        last_helper_retry_ms = 0;
+        last_account_refresh_ms = 0;
+        last_visual_refresh_ms = 0;
+        last_queue_refresh_ms = 0;
+        last_helper_status = {};
+        source_switch_notify_pending = true;
+        homebrew_tab::store_sources_set_runtime_state(g_store_origin, true,
+                                                      false);
+      }
+    }
+#endif
 #if defined(HBT_STORE_NATIVE_DYNAMIC_CANDIDATE) && HBT_STORE_NATIVE_DYNAMIC_CANDIDATE
     if (first_candidate_loop)
       write_ten20_startup_breadcrumb("worker_account_tick");
@@ -10377,8 +10440,16 @@ void keep_alive(bool allow_store_helper = false,
         g_store_visual_ready = true;
         g_store_helper_control_ready.store(true, std::memory_order_release);
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-        if (g_store_launch_notification.catalog_ready())
-          send_store_launch_notification("KFC Store: Catalog ready! Open PlayStation Store.");
+        if (source_switch_notify_pending) {
+          source_switch_notify_pending = false;
+          send_store_launch_notification(
+              "KFC Store: New source ready! Reopen PlayStation Store.");
+        } else if (g_store_launch_notification.catalog_ready()) {
+          send_store_launch_notification(
+              "KFC Store: Ready! Open PlayStation Store now.");
+        }
+#else
+        (void)source_switch_notify_pending;
 #endif
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
         homebrew_tab::store_sources_set_runtime_state(g_store_origin, true, true);
@@ -12104,8 +12175,8 @@ int main() {
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   if (g_store_launch_notification.hook_armed())
     send_store_launch_notification(kfchen_broker_mode ?
-        "KFC Store: KFCHen hooks attached. Loading catalog..." :
-        "KFC Store: Hook armed. Loading catalog...");
+        "KFC Store: KFCHen hooks attached. Loading catalog, please wait..." :
+        "KFC Store: Hook armed. Loading catalog, please wait...");
 #endif
   keep_alive(marker_published, kfchen_broker_mode);
   return 0;

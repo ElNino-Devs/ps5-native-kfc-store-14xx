@@ -162,7 +162,7 @@ $("setupForm").addEventListener("submit", async event => {
   showError("");
   const button = $("finish");
   const folders = [...document.querySelectorAll(".folder-row input")];
-  if (!$("password").value || $("password").value !== $("confirmPassword").value)
+  if ($("password").value !== $("confirmPassword").value)
     return showError("The two admin passwords must match.");
   if (!folders.length) return showError("Choose at least one package folder.");
   button.disabled = true;

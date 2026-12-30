@@ -29,6 +29,7 @@ function setupRequired() {
   if (!fs.existsSync(file)) return true;
   if (process.env.NATIVE_STORE_ADMIN_TOKEN) return false;
   const input = existingSettings();
+  if (input.openAccess === true) return false;
   const data = path.resolve(path.dirname(file), input.dataDirectory || "./data");
   return !fs.existsSync(path.join(data, "admin-password.json"));
 }
@@ -221,9 +222,11 @@ function startSetup(onComplete, openBrowser) {
         return reply(res, 404, { error: "Not found" });
       writing = true;
       try {
-        if (typeof input.password !== "string" || input.password.length < 10 ||
-            input.password.length > 256 || input.password !== input.confirmPassword)
-          throw Object.assign(new Error("Use a matching admin password of at least 10 characters."), { status: 400 });
+        const rawPassword = typeof input.password === "string" ? input.password : "";
+        const rawConfirm = typeof input.confirmPassword === "string" ? input.confirmPassword : "";
+        if (rawPassword.length > 256 || rawPassword !== rawConfirm)
+          throw Object.assign(new Error("Admin passwords must match."), { status: 400 });
+        const openAccess = rawPassword.length === 0;
         if (!Array.isArray(input.packageDirectories) || !input.packageDirectories.length ||
             input.packageDirectories.length > 32)
           throw Object.assign(new Error("Choose at least one package folder."), { status: 400 });
@@ -271,7 +274,8 @@ function startSetup(onComplete, openBrowser) {
           campaignArtwork: current.campaignArtwork ?? true,
           scan: current.scan || { enabled: true, intervalSeconds: 10,
             settleSeconds: 15, maxDepth: 10 },
-          autoApproveConsoles: input.autoApproveConsoles === true,
+          autoApproveConsoles: openAccess ? true : (input.autoApproveConsoles === true),
+          openAccess,
           defaultSpeedLimitMbps: Number(input.defaultSpeedLimitMbps) || 1000 };
         const destination = configFile();
         const temporary = `${destination}.${process.pid}.setup.tmp`;
@@ -281,14 +285,15 @@ function startSetup(onComplete, openBrowser) {
         try { validated = loadConfig(temporary); }
         finally { fs.rmSync(temporary, { force: true }); }
         const credentialFile = validated.adminCredentialsFile;
-        if (fs.existsSync(credentialFile))
+        if (!openAccess && fs.existsSync(credentialFile))
           throw Object.assign(new Error("An admin password already exists. Restart the server."), { status: 409 });
         if (fs.existsSync(destination)) {
           const backup = `${destination}.before-setup-${Date.now()}`;
           fs.copyFileSync(destination, backup, fs.constants.COPYFILE_EXCL);
         }
         writePrivate(destination, JSON.stringify(candidate, null, 2) + "\n");
-        writePrivate(credentialFile, JSON.stringify(passwordRecord(input.password)) + "\n");
+        if (!openAccess)
+          writePrivate(credentialFile, JSON.stringify(passwordRecord(rawPassword)) + "\n");
         complete = true;
         const host = String(req.headers.host).split(":")[0];
         const adminUrl = `http://${host}:${requestedPort}/admin`;
