@@ -1108,7 +1108,7 @@ int main() {
             (void)unlink(console_identity_file);
             (void)unlink(pairing_file);
             clear_console_identity_memory();
-            loaded = ConsoleIdentityLoad::absent;
+            loaded = ConsoleIdentityLoad::missing;
         }
         if (loaded == ConsoleIdentityLoad::ready) {
             const auto restored = restore_pairing(configured_origin);
