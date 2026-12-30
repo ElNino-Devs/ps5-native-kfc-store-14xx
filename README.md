@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="PS5 Native KFC Store (14.23–14.42)" width="100%">
+</p>
+
 # PS5 Native KFC Store (14.23–14.42)
 
 A **PS5 firmware 14.23–14.42** A Payload that replaces the official PlayStation Store interface with your own self-hosted game catalog from a PC, Mac, Linux box, or NAS.
