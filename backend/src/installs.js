@@ -88,20 +88,23 @@ function createTransferRateTracker(now = () => Date.now()) {
   };
 }
 
-// Carry fractional milliseconds between chunks. Rounding each 64 KiB chunk
-// up to one millisecond would cap a 1000 Mb/s account near 65 MB/s.
+// Carry fractional milliseconds between chunks. On Windows, setTimeout has a
+// ~15.6 ms system tick, so sleeping for 1 ms after every 2–3 chunks caps a
+// 1000 Mb/s transfer near 12 MB/s. Batch real Windows sleeps to >= 20 ms and
+// treat 10000 Mb/s as uncapped line speed.
+const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function createTransferPacer(now = () => performance.now(),
-    sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+    sleep = defaultSleep) {
   const reservedUntil = new Map();
+  const minSleepMs = process.platform === "win32" && sleep === defaultSleep ? 20 : 1;
   return async function pace(ownerId, speedLimitMbps, bytes) {
+    if (speedLimitMbps >= 10000) return;
     const bytesPerSecond = speedLimitMbps * 1_000_000 / 8;
     const stamp = now();
     const start = Math.max(stamp, reservedUntil.get(ownerId) || stamp);
     reservedUntil.set(ownerId, start + bytes / bytesPerSecond * 1000);
     const wait = start - stamp;
-    // Sub-millisecond debt remains in reservedUntil until enough accrues for
-    // a timer. Round the wait down; the residual remains on the next deadline.
-    if (wait >= 1) await sleep(Math.floor(wait));
+    if (wait >= minSleepMs) await sleep(Math.floor(wait));
   };
 }
 
@@ -271,12 +274,29 @@ function createInstalls(state, catalog, config) {
         return callback(Object.assign(new Error("Download access revoked"), { status: 403 }));
       pace(current.consoleId, current.speedLimitMbps, chunk.length).then(() => {
         if (res.destroyed) return callback(new Error("Client disconnected"));
-        res.write(chunk, writeError => {
-          if (writeError || res.destroyed)
-            return callback(writeError || new Error("Client disconnected"));
+        const finishChunk = () => {
+          if (res.destroyed) return callback(new Error("Client disconnected"));
           try { record(jobId, offset, chunk.length); offset += chunk.length; callback(); }
           catch (cause) { callback(cause); }
-        });
+        };
+        if (res.write(chunk)) {
+          finishChunk();
+        } else {
+          const onDrain = () => {
+            res.off("close", onAbort);
+            res.off("error", onAbort);
+            finishChunk();
+          };
+          const onAbort = err => {
+            res.off("drain", onDrain);
+            res.off("close", onAbort);
+            res.off("error", onAbort);
+            callback(err || new Error("Client disconnected"));
+          };
+          res.once("drain", onDrain);
+          res.once("close", onAbort);
+          res.once("error", onAbort);
+        }
       }, callback);
     } });
     const disconnected = () => {
@@ -294,7 +314,7 @@ function createInstalls(state, catalog, config) {
     res.on("close", disconnected);
     let sourceError = false;
     const source = fs.createReadStream(media.full,
-      { start: range.start, end: range.end, highWaterMark: 64 * 1024 });
+      { start: range.start, end: range.end, highWaterMark: 1024 * 1024 });
     source.on("error", cause => {
       // pipeline also destroys the source after a client disconnect. Only
       // filesystem errors establish that the package itself is unreadable.
