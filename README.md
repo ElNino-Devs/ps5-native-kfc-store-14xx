@@ -6,12 +6,12 @@ A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https:
 
 ![Latest tab in the original PlayStation Store](backend/docs/screenshots/latest.png)
 
-## What's different in this 14.23–14.42 build
+## What's new in this 14.23–14.42 port
 
-- **Built for PS5 14.23–14.42 (ElNino):** Compiled against `ps5-payload-dev/sdk` HEAD with `clang-18` / `lld-18` `crt1.o` (`0x1400`–`0x1442` kernel offsets, `KERNEL_OFFSET_VMSPACE_VM_PMAP = 0x2e8`).
-- **First-time setup keyboard on PS5:** No FTP needed — on first launch, `NativeStore.elf` automatically opens the PS5 keyboard so you just type your PC's IP (e.g. `192.168.1.50`), tests `/api/health`, saves it, and starts right away.
-- **Faster startup & browsing:** Fixed the early-launch catalog race (`3s` helper start + `20s` catalog wait) and merged upstream `fix/kfchen-fast-start` navigation speedups.
-- **1000 Mb/s default speed limit:** Bumped default backend download limit from `10 Mb/s` to `1000 Mb/s`.
+- **PS5 14.23–14.42 (ElNino) support:** Built against `ps5-payload-dev/sdk` HEAD with `clang-18` / `lld-18` `crt1.o` (`0x1400`–`0x1442` kernel offsets, `KERNEL_OFFSET_VMSPACE_VM_PMAP = 0x2e8`).
+- **Native PS5 Media Tab App (`KFCS00001` — *KFC Store*):** Automatically installs a **KFC Store** shortcut in your PS5 **Media** tab (also reachable from any PC/phone at `http://<PS5-IP>:4179/`). Add, edit, delete, test, and switch between saved Store servers directly on your PS5 — **no FTP needed**.
+- **Full LAN download speeds on Windows:** Bumped default speed limit from `10 Mb/s` → **`1000 Mb/s`** (up to `10000 Mb/s` uncapped) and fixed the Windows `15.6 ms` timer bug that previously capped transfers around ~12 MB/s.
+- **Faster startup & browsing:** Fixed the early-launch catalog race (`3s` helper launch + `20s` catalog wait) and merged upstream `fix/kfchen-fast-start` navigation speedups.
 
 ---
 
@@ -32,21 +32,18 @@ A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https:
 1. Start from a **fresh PS5 boot** with the PlayStation Store closed.
 2. Run **ElNino** + **`elfldr`** (port `9021`).
 3. Send **`NativeStore.elf`** to `<PS5-IP>:9021`.
-4. **First time only:** When the PS5 keyboard pops up, enter your PC's LAN IP (e.g. `192.168.1.50` or `192.168.1.50:4178`) and press **Done**. It checks the connection and saves it automatically for future boots.
+   - `NativeStore.elf` automatically installs the **KFC Store** app in the PS5 **Media** tab and injects into `SceShellUI` (then exits cleanly — this is normal, it won't stay listed in Active Payloads).
+4. **First time only:** Open **KFC Store** in the PS5 **Media** tab (or open `http://<PS5-IP>:4179/` on your PC/phone), enter a name and your PC's LAN IP (e.g. `192.168.1.50`), and click **Save & Use**.
 5. Wait for the PS5 notification:
-   - **`KFC Store: Hook armed. Loading catalog...`**
    - **`KFC Store: Catalog ready! Open PlayStation Store.`**
 6. Open the **PlayStation Store** — your self-hosted catalog will load inside the native Store UI.
 
 ---
 
-## Managing your Store & Speeds
+## Managing Sources & Speeds
 
-Open **`http://<your-PC-IP>:4178/admin`** in your browser to:
-- **Catalog:** Rescan PKG folders, edit titles, or hide/show games.
-- **Native Store:** Customize tabs, shelves, banners, and layouts.
-- **Consoles:** Approve consoles and adjust per-console download speed limits (default is `1000 Mb/s`, up to `10000 Mb/s`).
-- **Downloads:** Monitor live PS5 downloads and transfer speeds.
+- **On your PS5 (or LAN browser):** Open **KFC Store** in the **Media** tab (or `http://<PS5-IP>:4179/`) anytime to add, edit, delete, health-test, or switch between multiple Store servers. Switching to a different server clears the old pairing automatically — just reboot PS5 and resend `NativeStore.elf` to activate the new server.
+- **On your PC backend:** Open **`http://<your-PC-IP>:4178/admin`** to rescan PKG folders, edit the Store layout, approve consoles, monitor downloads, or raise per-console speeds up to **`10000 Mb/s`** (uncapped).
 
 ---
 
@@ -55,9 +52,9 @@ Open **`http://<your-PC-IP>:4178/admin`** in your browser to:
 - **Using nexHEN?** Stock nexHEN hooks `JSJavaScriptExecutor.RunScript` and conflicts with Native Store. Either:
   - Set `inject_shellui=false` under `[general.debug]` in `/data/nexHEN/config.ini` and reboot, **or**
   - Use [KFCHen](https://github.com/Movinggun/KFCHen), which shares the hook cooperatively.
-- **Want to change your server IP later?** Delete `/data/kfcstore/server-origin.txt` and `/data/KfcStoreRuntime/server-origin.txt` via FTP, reboot, and send `NativeStore.elf` again to reopen the PS5 keyboard.
 - **Store stays stock/blank?** Wait for **`Catalog ready!`** before opening Store. If you opened Store too early, log out and back into your PS5 user (or reboot and reload `NativeStore.elf` before opening Store).
 - **Check logs over FTP:**
+  - `/data/HomebrewTabRuntime/launcher-stage.txt`
   - `/data/HomebrewTabRuntime/status.txt`
   - `/data/KfcStoreProbe/runtime-family-visual.txt`
 
