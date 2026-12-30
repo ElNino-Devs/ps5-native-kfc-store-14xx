@@ -273,7 +273,8 @@ bool prepare_runtime_dir() {
 void send_launcher_notification(const char *message) {
   if (!message || !*message) return;
   std::intptr_t address = 0;
-  for (const char *name : {"libkernel_sys.sprx", "libkernel.sprx"}) {
+  constexpr const char *libs[] = {"libkernel_sys.sprx", "libkernel.sprx"};
+  for (const char *name : libs) {
     const int kernel = get_module_handle(getpid(), name);
     if (kernel <= 0) continue;
     address = kernel_dynlib_dlsym(-1, kernel, "sceKernelSendNotificationRequest");
