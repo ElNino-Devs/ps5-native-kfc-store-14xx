@@ -1,6 +1,6 @@
 # PS5 Native KFC Store (14.23–14.42)
 
-A **PS5 firmware 14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https://github.com/Movinggun/ps5-native-kfc-store) that replaces the official PlayStation Store interface with your own self-hosted game catalog from a PC, Mac, Linux box, or NAS.
+A **PS5 firmware 14.23–14.42** A Payload that replaces the official PlayStation Store interface with your own self-hosted game catalog from a PC, Mac, Linux box, or NAS.
 
 > **Disclaimer:** Source code and tools only. No games, PKGs, artwork, or Sony firmware are included or distributed. Only host content you are authorized to use.
 
