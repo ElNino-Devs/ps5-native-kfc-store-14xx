@@ -11714,7 +11714,6 @@ std::string prompt_first_run_store_origin(bool &cancelled) {
 #endif
   };
   homebrew_tab::Ps5StoreImePlatform ime;
-  if (!ime.prepare()) return {};
   for (unsigned attempt = 0; attempt < 5; ++attempt) {
     notify(attempt == 0
         ? "KFC Store: First-time setup — enter backend IP:port."
