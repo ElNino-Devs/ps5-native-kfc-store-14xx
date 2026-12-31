@@ -19,6 +19,22 @@ const phaseLabel: Record<AdminInstall['phase'], string> = {
 export default function Downloads() {
   const [items, setItems] = useState<AdminInstall[]>([]);
   const [error, setError] = useState('');
+  const [cancelError, setCancelError] = useState('');
+  const [canceling, setCanceling] = useState<string[]>([]);
+
+  async function cancelDownload(id: string) {
+    setCancelError('');
+    setCanceling(current => [...current, id]);
+    try {
+      const { job } = await api.cancelInstall(id);
+      setItems(current => current.map(item => item.id === id ? { ...item, ...job } : item));
+    } catch (cause) {
+      setCancelError(cause instanceof Error ? cause.message : 'Could not cancel download.');
+    } finally {
+      setCanceling(current => current.filter(value => value !== id));
+    }
+  }
+
   useEffect(() => {
     let live = true;
     let loading = false;
@@ -44,10 +60,10 @@ export default function Downloads() {
       <p>{active} downloading · {waiting} queued. Transfer rates are measured from
         unique package bytes served by this Store and update about once a second.</p></div>
   </div>
-    {error && <div className="alert" role="alert">{error}</div>}
+    {(error || cancelError) && <div className="alert" role="alert">{error || cancelError}</div>}
     {!items.length ? <div className="empty">No installs have been started from this Store.</div> :
       <div className="table-scroll"><table><thead><tr><th>PACKAGE</th><th>STATUS</th>
-        <th>TRANSFERRED</th><th>SPEED</th></tr></thead><tbody>
+        <th>TRANSFERRED</th><th>SPEED</th><th>ACTION</th></tr></thead><tbody>
         {items.map(item => <tr key={item.id}><td><div className="table-game">
           <span><strong>{item.name}</strong><small>{item.platform} · Console {item.consoleId}</small></span>
         </div></td><td><span className={`status-pill${item.phase === 'submitted' ? ' status-ok' : ''}`}>
@@ -59,7 +75,12 @@ export default function Downloads() {
               aria-label={`${item.name} transfer progress`} /></td>
           <td className="download-rate">{item.phase !== 'downloading' ? '—' :
             item.stalled ? '0 MB/s' : item.speedBytesPerSecond > 0 ?
-              rate(item.speedBytesPerSecond) : 'Measuring…'}</td></tr>)}
+              rate(item.speedBytesPerSecond) : 'Measuring…'}</td>
+          <td>{item.canCancel && <button className="btn btn-soft btn-small"
+            disabled={canceling.includes(item.id)} aria-label={`Cancel download of ${item.name}`}
+            onClick={() => void cancelDownload(item.id)}>
+            {canceling.includes(item.id) ? 'Canceling…' : 'Cancel'}
+          </button>}</td></tr>)}
       </tbody></table></div>}
   </div>;
 }

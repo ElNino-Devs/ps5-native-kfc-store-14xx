@@ -1,22 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Database, Download, FolderOpen, Gamepad2, LayoutDashboard, LoaderCircle, LogOut,
-  RefreshCw, Save, Search, Server, ShieldCheck } from 'lucide-react';
-import { api, clearToken, getToken, setToken } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Users, Plus, Trash2, CheckCircle2, X, Database, Download, FileText, FolderOpen, Gamepad2, LayoutDashboard, LoaderCircle, LogOut,
+  RefreshCw, Save, Search, ShieldCheck } from 'lucide-react';
+import { api, ApiError, clearToken, getToken, setToken } from './api';
 import type { CatalogAdmin, CatalogGame, CatalogPackage, ScanStatus,
   SetupStatus, StoreConsole, StoreGroup } from './api';
 import NativeStoreEditor from './NativeStoreEditor';
 import Downloads from './Downloads';
 import Sources from './Sources';
 
+function Ps5Console({ size }: { size: number }) {
+  return <span aria-hidden="true" className="ps5-console-icon" style={{ width: size, height: size }} />;
+}
+
 type Page = 'overview' | 'sources' | 'catalog' | 'native-store' | 'downloads' | 'consoles';
-const pages: Array<{ id: Page; title: string; icon: typeof Database }> = [
+const pages: Array<{ id: Page; title: string; icon: typeof Database | typeof Ps5Console }> = [
   { id: 'overview', title: 'Overview', icon: LayoutDashboard },
   { id: 'sources', title: 'Sources', icon: FolderOpen },
   { id: 'catalog', title: 'Catalog', icon: Gamepad2 },
   { id: 'native-store', title: 'Native Store', icon: Database },
   { id: 'downloads', title: 'Downloads', icon: Download },
-  { id: 'consoles', title: 'Consoles', icon: ShieldCheck },
+  { id: 'consoles', title: 'Consoles', icon: Ps5Console },
 ];
+function pageFromUrl(): Page {
+  const section = window.location.pathname.replace(/\/$/, '').split('/').pop();
+  return pages.find(item => item.id === section)?.id ?? 'overview';
+}
+
 const message = (cause: unknown) => cause instanceof Error ? cause.message : 'Request failed.';
 const gameArt = (game: CatalogGame, products: Map<string, string>) =>
   game.packages.map(pkg => products.get(pkg.id)).find(Boolean) || '';
@@ -24,34 +33,119 @@ const size = (bytes?: number) => !bytes ? 'Size unknown' :
   bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GB` :
     `${(bytes / 1048576).toFixed(1)} MB`;
 
+function UnsavedMark({ changed }: { changed: boolean }) {
+  return changed ? <b className="unsaved-mark" role="img" aria-label="Unsaved change" title="Unsaved change">*</b> : null;
+}
+
+type TrackDraft = (key: string, dirty: boolean) => void;
+
+function useDraftWarning(track: TrackDraft, key: string, dirty: boolean) {
+  useEffect(() => {
+    track(key, dirty);
+    return () => track(key, false);
+  }, [track, key, dirty]);
+}
+
+function samePermissions(left: string[], right: string[]) {
+  return left.length === right.length && left.every(value => right.includes(value));
+}
+
 export default function App() {
   const [tokenText, setTokenText] = useState('');
-  const [signedIn, setSignedIn] = useState(false);
-  const [page, setPage] = useState<Page>('overview');
+  const [session, setSession] = useState<'restoring' | 'signed-in' | 'signed-out'>('restoring');
+  const signedIn = session === 'signed-in';
+  const [page, setPage] = useState<Page>(pageFromUrl);
   const [catalog, setCatalog] = useState<CatalogAdmin | null>(null);
   const [scan, setScan] = useState<ScanStatus | null>(null);
   const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [consoles, setConsoles] = useState<StoreConsole[]>([]);
   const [groups, setGroups] = useState<{ revision: number; items: StoreGroup[] } | null>(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function load() {
+  const dirtyDrafts = useRef(new Set<string>());
+  const [consoleView, setConsoleView] = useState(0);
+  const trackDraft = useCallback<TrackDraft>((key, dirty) => {
+    if (dirty) dirtyDrafts.current.add(key);
+    else dirtyDrafts.current.delete(key);
+  }, []);
+
+  function confirmDiscard() {
+    return dirtyDrafts.current.size === 0 || window.confirm('Discard unsaved console and access group changes?');
+  }
+
+  useEffect(() => {
+    function beforeUnload(event: BeforeUnloadEvent) {
+      if (!dirtyDrafts.current.size) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, []);
+
+  const showNotice = useCallback((text: string, isError = false) => {
+    setNotice(text ? { text, isError } : null);
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
+
+  function followLocation() {
+    setPage(pageFromUrl());
+    setNotice(null);
+    setError('');
+  }
+  useEffect(() => {
+    window.addEventListener('popstate', followLocation);
+    return () => window.removeEventListener('popstate', followLocation);
+  }, []);
+
+  function followSection(event: React.MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const path = event.currentTarget.pathname;
+    // Document navigation at the editor boundary lets Back and Forward use
+    // the same native discard prompt as a reload, without rewriting history.
+    if (window.location.pathname !== path && (page === 'consoles' || path === '/admin/consoles')) return;
+    event.preventDefault();
+    if (window.location.pathname !== path) window.history.pushState(null, '', path);
+    followLocation();
+  }
+
+  async function load(signal?: AbortSignal) {
+    const token = getToken();
     const [nextCatalog, nextScan, nextConsoles, nextGroups, nextSetup] = await Promise.all([
       api.catalogAdmin(), api.scanStatus().catch(() => null), api.consoles(), api.groups(),
       api.setupStatus().catch(() => null),
     ]);
+    if (signal?.aborted || token !== getToken()) return;
     setCatalog(nextCatalog); setScan(nextScan); setConsoles(nextConsoles.items);
-    setGroups(nextGroups); setSetup(nextSetup); setSignedIn(true); setError('');
+    setGroups(nextGroups); setSetup(nextSetup); setSession('signed-in'); setError('');
   }
   useEffect(() => {
-    void load().catch(cause => {
-      if (getToken()) {
-        clearToken(); setSignedIn(false); setError(message(cause));
+    if (session !== 'restoring') return;
+    const controller = new AbortController();
+    let retry: number;
+    async function restore() {
+      try { await load(controller.signal); }
+      catch (cause) {
+        if (controller.signal.aborted) return;
+        if (cause instanceof ApiError && cause.status === 401) {
+          setError(getToken() ? 'Your session expired. Sign in again.' : '');
+          clearToken();
+          setSession('signed-out');
+        } else {
+          setError('Waiting for the Store server. Reconnecting…');
+          retry = window.setTimeout(restore, 2000);
+        }
       }
-    });
-  }, []);
+    }
+    void restore();
+    return () => { controller.abort(); window.clearTimeout(retry); };
+  }, [session]);
   useEffect(() => {
     if (!signedIn || (scan?.status !== 'idle' && scan?.status !== 'scanning')) return;
     const timer = setInterval(() => {
@@ -64,9 +158,9 @@ export default function App() {
     try {
       const result = await api.adminLogin(tokenText);
       setToken(result.token);
-      await load(); setTokenText('');
+      setTokenText(''); setSession('restoring');
     }
-    catch (cause) { clearToken(); setError(message(cause)); }
+    catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
   }
   async function refresh() {
@@ -74,10 +168,21 @@ export default function App() {
     try { await load(); } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
   }
-  function logout() {
-    clearToken(); setSignedIn(false); setCatalog(null); setScan(null); setSetup(null);
-    setConsoles([]); setGroups(null); setPage('overview'); setNotice('');
+  function refreshPage() {
+    if (!confirmDiscard()) return;
+    if (dirtyDrafts.current.size) setConsoleView(current => current + 1);
+    void refresh();
   }
+  function logout() {
+    if (!confirmDiscard()) return;
+    void api.adminLogout().catch(() => {});
+    clearToken(); setSession('signed-out'); setCatalog(null); setScan(null); setSetup(null);
+    setConsoles([]); setGroups(null); setNotice(null);
+  }
+  if (session === 'restoring') return <main className="login-screen">
+    <div className="inline-loading" role="status"><LoaderCircle className="spin" size={16} />
+      {error || 'Opening administration…'}</div>
+  </main>;
   if (!signedIn) return <div className="login-screen"><div className="login-layout">
     <div className="login-copy"><span className="eyebrow">NATIVE PLAYSTATION STORE</span>
       <h1>Your Store.<br /><em>Your catalog.</em></h1>
@@ -102,20 +207,16 @@ export default function App() {
         <strong>NATIVE STORE</strong><span>ADMINISTRATION</span></div></div>
       <div className="sidebar-divider" /><span className="sidebar-caption">MANAGE STORE</span>
       <nav className="sidebar-nav" aria-label="Administration">
-        {pages.map(item => <button className={`nav-item${page === item.id ? ' active' : ''}`}
-          key={item.id} onClick={() => { setPage(item.id); setNotice(''); setError(''); }}>
-          <item.icon size={18} />{item.title}</button>)}
+        {pages.map(item => <a className={`nav-item${page === item.id ? ' active' : ''}`}
+          key={item.id} onClick={followSection} href={`/admin/${item.id}`} aria-current={page === item.id ? 'page' : undefined}>
+          <item.icon size={18} aria-hidden="true" />{item.title}</a>)}
       </nav>
       <div className="sidebar-bottom"><span>Self hosted · Native Store only</span><br />
         <button className="logout" onClick={logout}><LogOut size={14} /> Sign out</button></div>
     </aside>
-    <div className="main-area"><header className="topbar">
-      <div className="topbar-left"><span className="breadcrumb">ADMINISTRATION</span>
-        <span className="breadcrumb-current">/ {title}</span></div>
-      <div className="server-status"><span className="live-dot" /> {error ? 'CHECK SERVER' : 'LOCAL SERVER'}</div>
-    </header>
+    <div className="main-area">
       <main className="content">
-        <div className="page-title-block"><div><span className="eyebrow">NATIVE STORE MANAGEMENT</span>
+        <div className="page-title-block"><div>
           <h1>{title}</h1><p>{page === 'native-store' ? 'Arrange tabs, shelves, artwork and the games they show.' :
             page === 'sources' ? 'Add, browse, and manage multiple PS5 and PS4 PKG folders live.' :
             page === 'catalog' ? scan ? 'PS5 and PS4 PKGs found automatically across your configured folders.' :
@@ -124,38 +225,40 @@ export default function App() {
               page === 'consoles' ? 'Approve consoles and choose their download access.' :
                 'Your catalog and Store at a glance.'}</p></div>
           {page !== 'native-store' && <button className="btn btn-soft btn-small" disabled={busy}
-            onClick={() => void refresh()}><RefreshCw size={15} /> Refresh</button>}
-        </div>
-        <div className="admin-tabs" role="tablist" aria-label="Admin sections">
-          {pages.map(item => <button key={item.id} role="tab" aria-selected={page === item.id}
-            className={page === item.id ? 'selected' : ''}
-            onClick={() => { setPage(item.id); setNotice(''); setError(''); }}>
-            <item.icon size={15} /> {item.title}</button>)}
+            onClick={refreshPage}><RefreshCw size={15} /> Refresh</button>}
         </div>
         {error && <div className="alert" role="alert">{error}</div>}
-        {notice && <div className="notice" role="status">{notice}</div>}
+        <div className="notification-region" role={notice?.isError ? 'alert' : 'status'}>
+          {notice && <button className={`success-notification${notice.isError ? ' error-notification' : ''}`} type="button"
+            aria-label={`${notice.text} Dismiss notification`} onClick={() => setNotice(null)}>
+            {notice.isError ? <AlertCircle size={17} aria-hidden="true" /> : <CheckCircle2 size={17} aria-hidden="true" />}
+            <span>{notice.text}</span>
+            <X size={15} aria-hidden="true" />
+          </button>}
+        </div>
         {page === 'overview' && <Overview catalog={catalog} scan={scan} setup={setup} consoles={consoles}
           onScan={async () => { setBusy(true); setError(''); try {
             const result = await api.scan(); await load();
-            setNotice(`Scan complete: ${result.indexed} indexed, ${result.errors} errors.`);
+            showNotice(`Scan complete: ${result.indexed} indexed, ${result.errors} errors.`);
           } catch (cause) { setError(message(cause)); } finally { setBusy(false); } }}
-          busy={busy} onPage={setPage} />}
-        {page === 'sources' && <Sources onSaved={load} reportError={setError} reportNotice={setNotice} />}
+          busy={busy} followSection={followSection} />}
+        {page === 'sources' && <Sources onSaved={load} reportError={setError} reportNotice={showNotice} />}
         {page === 'catalog' && catalog && <Catalog catalog={catalog} scanEnabled={scan !== null}
-          refresh={refresh} reportError={setError} reportNotice={setNotice} />}
+          refresh={refresh} reportError={setError} reportNotice={showNotice} />}
         {page === 'native-store' && <NativeStoreEditor />}
         {page === 'downloads' && <Downloads />}
-        {page === 'consoles' && <ConsoleAccess consoles={consoles} groups={groups}
-          refresh={refresh} reportError={setError} reportNotice={setNotice} />}
+        {page === 'consoles' && <ConsoleAccess key={consoleView} trackDraft={trackDraft} consoles={consoles} groups={groups}
+          refresh={refresh} reportError={setError} reportNotice={showNotice} />}
       </main>
     </div>
   </div>;
 }
 
-function Overview({ catalog, scan, setup, consoles, onScan, busy, onPage }: {
+function Overview({ catalog, scan, setup, consoles, onScan, busy, followSection }: {
   catalog: CatalogAdmin | null; scan: ScanStatus | null; setup: SetupStatus | null;
   consoles: StoreConsole[];
-  onScan: () => Promise<void>; busy: boolean; onPage: (page: Page) => void;
+  onScan: () => Promise<void>; busy: boolean;
+  followSection: React.MouseEventHandler<HTMLAnchorElement>;
 }) {
   const games = catalog?.catalog.games || [];
   const packages = games.reduce((count, game) => count + game.packages.length, 0);
@@ -190,8 +293,8 @@ function Overview({ catalog, scan, setup, consoles, onScan, busy, onPage }: {
             'The selected folders contain only updates or add-ons. Include a folder with base game PKGs so your PS5 Store has games to browse.' :
             'Your package folders and console address are reachable from this computer.' :
           'Review the folder and address checks below before opening the Store on your PS5.'}</p></div>
-      <button className="btn btn-soft btn-small" onClick={() => onPage('sources')}>
-        <FolderOpen size={15} /> Manage folders</button></div>
+      <a className="btn btn-soft btn-small" onClick={followSection} href="/admin/sources">
+        <FolderOpen size={15} /> Manage folders</a></div>
       {setup && <div className="setup-checks">
         <div><strong>PS5 server address</strong><code>{setup.publicOrigin}</code>
           <span>{setup.origin.reachable ? '✓ Server responds here' : `⚠ ${setup.origin.message}`}</span></div>
@@ -220,10 +323,10 @@ function Overview({ catalog, scan, setup, consoles, onScan, busy, onPage }: {
     </div><div className="surface-panel panel-pad"><div className="panel-heading">
       <div><span className="eyebrow">QUICK ACTIONS</span><h2>Manage your Store</h2></div></div>
       <div className="panel-actions" style={{ marginTop: 16 }}>
-        <button className="btn btn-soft" onClick={() => onPage('sources')}><FolderOpen size={16} /> Manage folders</button>
-        <button className="btn btn-soft" onClick={() => onPage('catalog')}><Gamepad2 size={16} /> Edit catalog</button>
-        <button className="btn btn-soft" onClick={() => onPage('native-store')}><LayoutDashboard size={16} /> Edit layout</button>
-        <button className="btn btn-soft" onClick={() => onPage('consoles')}><Server size={16} /> Manage consoles</button>
+        <a className="btn btn-soft" onClick={followSection} href="/admin/sources"><FolderOpen size={16} /> Manage folders</a>
+        <a className="btn btn-soft" onClick={followSection} href="/admin/catalog"><Gamepad2 size={16} /> Edit catalog</a>
+        <a className="btn btn-soft" onClick={followSection} href="/admin/native-store"><LayoutDashboard size={16} /> Edit layout</a>
+        <a className="btn btn-soft" onClick={followSection} href="/admin/consoles"><Ps5Console size={16} aria-hidden="true" /> Manage consoles</a>
       </div>
     </div></div>;
 }
@@ -378,7 +481,7 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
             onChange={event => setGenres(event.target.value)} /></label></div>
         <label className="field"><span>Description</span><textarea value={description}
           onChange={event => setDescription(event.target.value)} /></label>
-        <label className="check-line"><input type="checkbox" checked={hidden}
+        <label className="check-line"><input type="checkbox" role="switch" checked={hidden}
           onChange={event => setHidden(event.target.checked)} /> Hide this game from the Store</label>
         <div className="form-grid"><label className="field"><span>Cover artwork folder</span>
           <select value={coverDirectory} onChange={event => setCoverDirectory(event.target.value)}>
@@ -415,20 +518,56 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
   </div>;
 }
 
-function ConsoleAccess({ consoles, groups, refresh, reportError, reportNotice }: {
-  consoles: StoreConsole[]; groups: { revision: number; items: StoreGroup[] } | null;
+function ConsoleAccess({ trackDraft, consoles, groups, refresh, reportError, reportNotice }: {
+  trackDraft: TrackDraft; consoles: StoreConsole[]; groups: { revision: number; items: StoreGroup[] } | null;
   refresh: () => Promise<void>; reportError: (text: string) => void;
-  reportNotice: (text: string) => void;
+  reportNotice: (text: string, isError?: boolean) => void;
 }) {
   const [draftGroups, setDraftGroups] = useState<StoreGroup[]>(groups?.items || []);
   const [busy, setBusy] = useState(false);
-  const [reportIp, setReportIp] = useState('');
+  const [zipExpanded, setZipExpanded] = useState(false);
+  const [reportIp, setReportIp] = useState(() => sessionStorage.getItem('admin.reportIp') ?? '');
   const [collecting, setCollecting] = useState(false);
-  useEffect(() => { setDraftGroups(groups?.items || []); }, [groups]);
+  const ftpCheck = useRef<AbortController | null>(null);
+  const savedGroups = groups?.items ?? [];
+  const groupsDirty = draftGroups.length !== savedGroups.length || draftGroups.some((group, index) => {
+    const saved = savedGroups[index];
+    return !saved || group.id !== saved.id || group.name !== saved.name ||
+      !samePermissions(group.permissions, saved.permissions);
+  });
+  useDraftWarning(trackDraft, 'access-groups', groupsDirty);
+  const previousGroupRevision = useRef(groups?.revision);
+  useEffect(() => {
+    if (groups?.revision !== previousGroupRevision.current) {
+      previousGroupRevision.current = groups?.revision;
+      setDraftGroups(groups?.items ?? []);
+    }
+  }, [groups]);
+  useEffect(() => {
+    const ip = reportIp.trim();
+    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return;
+    const controller = new AbortController();
+    ftpCheck.current = controller;
+    const timer = window.setTimeout(async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const { active } = await api.checkPs5Ftp(ip, controller.signal);
+        if (!active && !controller.signal.aborted)
+          reportNotice(`FTP is unreachable at ${ip}. Start the PS5 FTP server on port 2121 and check the IP address.`, true);
+      } catch (cause) {
+        if (!controller.signal.aborted) reportNotice(message(cause), true);
+      }
+    }, 750);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [reportIp, reportNotice]);
   async function collectReport(event: React.FormEvent) {
-    event.preventDefault(); setCollecting(true); reportError('');
+    event.preventDefault(); ftpCheck.current?.abort(); setCollecting(true); reportError('');
     try {
       const { archive, availability } = await api.downloadCompatibilityReport(reportIp.trim());
+      if (availability === 'ftp-unavailable') {
+        reportNotice('Could not read the PS5 status files. Make sure FTP is active on port 2121 and try again.', true);
+        return;
+      }
       const url = URL.createObjectURL(archive);
       const link = document.createElement('a');
       link.href = url;
@@ -441,10 +580,9 @@ function ConsoleAccess({ consoles, groups, refresh, reportError, reportNotice }:
         complete: 'Compatibility report downloaded with both PS5 status files.',
         partial: 'Report downloaded, but one PS5 status file was missing. Check report.json before sharing.',
         'no-files': 'Report downloaded, but no PS5 status files exist yet. Open Store for 30 seconds, then collect again.',
-        'ftp-unavailable': 'Report downloaded, but PS5 FTP status files could not be read. Check FTP on port 2121, then collect again.',
       };
       reportNotice(notices[availability] || 'Compatibility report downloaded. Check report.json before sharing.');
-    } catch (cause) { reportError(message(cause)); }
+    } catch (cause) { reportNotice(message(cause), true); }
     finally { setCollecting(false); }
   }
   async function saveConsole(consoleId: string, patch: Record<string, unknown>) {
@@ -463,60 +601,94 @@ function ConsoleAccess({ consoles, groups, refresh, reportError, reportNotice }:
     let number = 1; while (used.has(`group-${number}`)) number++;
     setDraftGroups([...draftGroups, { id: `group-${number}`, name: `New group ${number}`, permissions: ['catalog.read'] }]);
   }
-  return <div className="stack"><div className="surface-panel panel-pad"><div className="panel-heading"><div>
-    <span className="eyebrow">DEVICE ACCESS</span><h2>Consoles</h2>
-    <p>New consoles appear here when they connect to the Store.</p></div></div>
-    <div className="list-grid" style={{ marginTop: 18 }}>{consoles.map(item =>
-      <ConsoleCard key={item.consoleId} item={item} groups={draftGroups} busy={busy}
+  return <div className="stack"><section className="surface-panel console-list-panel">
+    <h2 className="console-list-title"><Ps5Console size={18} />Registered consoles <span className="console-count">{consoles.length}</span></h2>
+    <div className="list-grid console-grid">{consoles.map(item =>
+      <ConsoleCard key={item.consoleId} trackDraft={trackDraft} item={item} groups={groups?.items ?? []} busy={busy}
         save={patch => void saveConsole(item.consoleId, patch)} />)}
-      {!consoles.length && <div className="empty">No consoles have connected yet.</div>}</div></div>
-    <form className="surface-panel panel-pad stack" onSubmit={event => void collectReport(event)}>
-      <div className="panel-heading"><div><span className="eyebrow">FIRMWARE HELP</span>
-        <h2>Collect compatibility report</h2>
-        <p>If the original Store stays blank or says “Can't load,” open it for 30 seconds first.
-          Start FTP on your PS5, then enter its LAN IP below. This downloads a small status report;
-          it does not copy games or Store bundle files.</p></div></div>
-      <label className="field"><span>PS5 LAN IP address</span><input value={reportIp}
-        onChange={event => setReportIp(event.target.value)} inputMode="decimal"
-        placeholder="PS5 IP address" required /></label>
-      <div className="panel-actions"><button className="btn btn-primary btn-small"
-        disabled={collecting} type="submit">
-        {collecting ? 'Collecting…' : 'Download compatibility report'}</button></div>
-      <p className="hint">FTP uses port 2121. The ZIP contains validated status fields only.
-        Check report.json for missing files before sharing it.</p>
+      </div>
+    {!consoles.length && <p className="console-list-empty">Connect a console to the Store to see it here.</p>}
+    </section>
+    <form className="surface-panel firmware-report" aria-labelledby="firmware-report-title"
+      onSubmit={event => void collectReport(event)}>
+      <h2 id="firmware-report-title"><FileText size={17} aria-hidden="true" /> Firmware compatibility report</h2>
+      <p id="firmware-report-help">If the original Store is blank or says “Can’t load,” leave it open for
+        30 seconds. Then start FTP on your PS5 on port <strong>2121</strong>.</p>
+      <div className="firmware-report-controls">
+        <label className="field"><span>PS5 LAN IP address</span><input value={reportIp} disabled={collecting}
+          onChange={event => {
+            setReportIp(event.target.value);
+            sessionStorage.setItem('admin.reportIp', event.target.value);
+          }} inputMode="decimal"
+          aria-describedby="firmware-report-help" placeholder="e.g. 192.168.1.42" required /></label>
+        <button className="btn btn-primary btn-small" disabled={collecting} type="submit">
+          {collecting ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> :
+            <Download size={15} aria-hidden="true" />}
+          {collecting ? 'Collecting…' : 'Download report'}
+        </button>
+      </div>
+      <div className="firmware-report-details">
+        <button type="button" aria-expanded={zipExpanded} aria-controls="firmware-zip-contents"
+          onClick={() => setZipExpanded(open => !open)}>
+          <span aria-hidden="true">{zipExpanded ? '▾' : '▸'}</span> What’s in the ZIP?
+        </button>
+        <div id="firmware-zip-contents" className="console-disclosure" inert={!zipExpanded}>
+          <div className="console-disclosure-clip">
+            <p>Only validated status fields are collected. Check <code>report.json</code> for missing files before sharing.</p>
+          </div>
+        </div>
+      </div>
     </form>
-    <div className="surface-panel panel-pad"><div className="panel-heading"><div>
-      <span className="eyebrow">ACCESS GROUPS</span><h2>Groups</h2>
-      <p>Group permissions apply to consoles assigned above. A console needs Browse to connect; Download alone leaves it waiting.</p></div>
-      <div className="panel-actions"><button className="btn btn-soft btn-small" onClick={addGroup}>Add group</button>
-        <button className="btn btn-primary btn-small" disabled={busy} onClick={() => void saveGroups()}>Save groups</button></div></div>
-      <div className="list-grid" style={{ marginTop: 18 }}>{draftGroups.map((group, index) =>
-        <div className="list-card" key={group.id}><h3>{group.id}</h3>
-          <label className="field"><span>Group name</span><input value={group.name}
+    <section className="surface-panel access-groups" aria-labelledby="access-groups-title">
+      <div className="access-groups-heading">
+        <div><h2 id="access-groups-title"><Users size={17} aria-hidden="true" /><span><UnsavedMark changed={groupsDirty} />Access groups</span></h2>
+          <p>Assigned consoles share these permissions. Enable Browse catalog so they can connect.</p></div>
+        <div className="panel-actions">
+          <button className="btn btn-soft btn-small" disabled={busy} onClick={addGroup}><Plus size={14} />Add group</button>
+          <button className="btn btn-primary btn-small" disabled={busy} onClick={() => void saveGroups()}><Save size={14} />Save groups</button>
+        </div>
+      </div>
+      {!draftGroups.length && <p>Add a group to give multiple consoles the same permissions.</p>}
+      <div className="group-list">{draftGroups.map((group, index) => {
+        const saved = savedGroups.find(row => row.id === group.id);
+        return <div className="group-row" key={group.id}>
+          <label className="field"><span><UnsavedMark changed={!saved || saved.name !== group.name} />Group name</span><input value={group.name} maxLength={80}
             onChange={event => setDraftGroups(current => current.map((row, i) => i === index ?
               { ...row, name: event.target.value } : row))} /></label>
-          <div className="checkbox-row">{(['catalog.read', 'package.download'] as const).map(permission =>
-            <label key={permission}><input type="checkbox" checked={group.permissions.includes(permission)}
+          <div className="group-switches">{(['catalog.read', 'package.download'] as const).map(permission =>
+            <label key={permission}><input type="checkbox" role="switch" checked={group.permissions.includes(permission)}
               onChange={event => setDraftGroups(current => current.map((row, i) => i === index ?
                 { ...row, permissions: event.target.checked ? [...row.permissions, permission] :
                   row.permissions.filter(value => value !== permission) } : row))} />
-              {permission === 'catalog.read' ? 'Browse catalog' : 'Download packages'}</label>)}</div>
-          <button className="table-action" onClick={() => setDraftGroups(current => current.filter((_, i) => i !== index))}>Remove group</button>
-        </div>)}</div></div>
+              <span><UnsavedMark changed={!!saved && saved.permissions.includes(permission) !== group.permissions.includes(permission)} />
+                {permission === 'catalog.read' ? 'Browse catalog' : 'Download packages'}</span></label>)}</div>
+          <button className="group-remove" aria-label={`Remove ${group.name || group.id}`}
+            onClick={() => setDraftGroups(current => current.filter(row => row.id !== group.id))}>
+            <Trash2 size={14} aria-hidden="true" />Remove</button>
+        </div>;
+      })}</div>
+    </section>
   </div>;
 }
 
-function ConsoleCard({ item, groups, busy, save }: {
-  item: StoreConsole; groups: StoreGroup[]; busy: boolean;
+function ConsoleCard({ trackDraft, item, groups, busy, save }: {
+  trackDraft: TrackDraft; item: StoreConsole; groups: StoreGroup[]; busy: boolean;
   save: (patch: Record<string, unknown>) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const panelId = `console-settings-${item.consoleId}`;
+  const [name, setName] = useState(item.name ?? '');
   const [approved, setApproved] = useState(item.approved);
   const [speed, setSpeed] = useState(item.speedLimitMbps);
   const [selectedGroups, setSelectedGroups] = useState(item.groups);
   const [permissions, setPermissions] = useState(item.permissions);
-  const serverFields = JSON.stringify([item.approved, item.speedLimitMbps,
+  const dirty = name.trim() !== (item.name ?? '') || approved !== item.approved ||
+    speed !== item.speedLimitMbps || !samePermissions(selectedGroups, item.groups) ||
+    !samePermissions(permissions, item.permissions);
+  useDraftWarning(trackDraft, item.consoleId, dirty);
+  const serverFields = JSON.stringify([item.name, item.approved, item.speedLimitMbps,
     item.groups, item.permissions]);
-  const previousServer = useRef({ consoleId: item.consoleId,
+  const previousServer = useRef({ consoleId: item.consoleId, name: item.name ?? '',
     approved: item.approved, speed: item.speedLimitMbps,
     groups: [...item.groups], permissions: [...item.permissions] });
   useEffect(() => {
@@ -525,38 +697,86 @@ function ConsoleCard({ item, groups, busy, save }: {
     const sameList = (left: string[], right: string[]) =>
       left.length === right.length && left.every((value, index) => value === right[index]);
     // Refresh each untouched field without erasing edits during scan polling.
+    if (differentConsole || name === previous.name) setName(item.name ?? '');
     if (differentConsole || approved === previous.approved) setApproved(item.approved);
     if (differentConsole || speed === previous.speed) setSpeed(item.speedLimitMbps);
     if (differentConsole || sameList(selectedGroups, previous.groups)) setSelectedGroups(item.groups);
     if (differentConsole || sameList(permissions, previous.permissions)) setPermissions(item.permissions);
-    previousServer.current = { consoleId: item.consoleId,
+    previousServer.current = { consoleId: item.consoleId, name: item.name ?? '',
       approved: item.approved, speed: item.speedLimitMbps,
       groups: [...item.groups], permissions: [...item.permissions] };
   }, [item.consoleId, serverFields]);
-  const effectivePermissions = new Set(permissions);
-  for (const group of groups)
-    if (selectedGroups.includes(group.id))
-      for (const permission of group.permissions) effectivePermissions.add(permission);
+  const needsGroupChoice = selectedGroups.length > 1 ||
+    selectedGroups.some(id => !groups.some(group => group.id === id));
+  const groupManaged = selectedGroups.length > 0;
+  const assignedGroups = groups.filter(group => selectedGroups.includes(group.id));
+  const effectivePermissions = new Set(groupManaged ?
+    assignedGroups.flatMap(group => group.permissions) : permissions);
   const downloadWithoutBrowse = effectivePermissions.has('package.download') &&
     !effectivePermissions.has('catalog.read');
-  return <div className="list-card"><h3>{item.consoleId.slice(0, 8)}…</h3>
-    <small style={{ overflowWrap: 'anywhere' }}>{item.consoleId}</small>
-    <p><span className={`status-pill${item.approved && !item.revoked ? ' status-ok' : ''}`}>
-      {item.revoked ? 'Revoked' : item.approved ? 'Approved' : 'Waiting for approval'}</span></p>
-    <label className="check-line"><input type="checkbox" disabled={item.revoked} checked={approved}
-      onChange={event => setApproved(event.target.checked)} /> Approved</label>
-    <label className="field"><span>Download speed (Mb/s)</span><input type="number" min={1} max={10000}
-      value={speed} onChange={event => setSpeed(Number(event.target.value))} /></label>
-    <div className="checkbox-row">{(['catalog.read', 'package.download'] as const).map(permission =>
-      <label key={permission}><input type="checkbox" checked={permissions.includes(permission)}
-        onChange={event => setPermissions(current => event.target.checked ?
-          [...current, permission] : current.filter(value => value !== permission))} />
-        {permission === 'catalog.read' ? 'Browse' : 'Download'}</label>)}</div>
-    {groups.length > 0 && <label className="field"><span>Groups</span><select multiple value={selectedGroups}
-      onChange={event => setSelectedGroups(Array.from(event.target.selectedOptions, option => option.value))}>
-      {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
-    {downloadWithoutBrowse && <p className="hint" role="alert">Download requires Browse. Enable Browse directly or through a group before saving.</p>}
-    <div className="panel-actions"><button className="btn btn-primary btn-small" disabled={busy || item.revoked || downloadWithoutBrowse}
-      onClick={() => save({ approved, speedLimitMbps: speed, groups: selectedGroups, permissions })}>Save console</button></div>
+  return <div className="list-card console-card">
+    <button type="button" className="console-card-head" aria-expanded={expanded}
+      aria-controls={panelId} onClick={() => setExpanded(open => !open)}>
+      <strong className="console-card-id" title={item.consoleId}><UnsavedMark changed={dirty} />{item.name || item.consoleId}</strong>
+      <span className={`status-pill${item.approved && !item.revoked ? ' status-ok' : ''}`}>
+        {item.revoked ? 'Revoked' : item.approved ? 'Approved' : 'Waiting'}</span>
+    </button>
+    <div id={panelId} className="console-disclosure" inert={!expanded}>
+      <div className="console-disclosure-clip">
+    <div className="console-card-body">
+      <small className="console-full-id">Console ID · {item.consoleId}</small>
+      <label className="field"><span><UnsavedMark changed={name.trim() !== (item.name ?? '')} />Console name</span><input value={name} maxLength={80}
+        placeholder="e.g. Living room PS5" onChange={event => setName(event.target.value)} /></label>
+      <div className="console-bandwidth">
+        <label className="field"><span><UnsavedMark changed={speed !== item.speedLimitMbps} />Download limit</span>
+          <span className="console-rate"><input type="number" min={1} max={10000}
+            value={speed || ''} onChange={event => setSpeed(Number(event.target.value))} />
+            <span>Mb/s</span></span>
+        </label>
+        <div className="console-presets" role="group" aria-label="Download limit presets">
+          {[100, 250, 500, 750, 1000].map(limit => <button key={limit} type="button"
+            aria-label={`${limit} Mb/s`} aria-pressed={speed === limit}
+            onClick={() => setSpeed(limit)}>{limit} Mb/s</button>)}
+        </div>
+      </div>
+      <fieldset className="console-permissions">
+        <legend>Permissions for this console</legend>
+        <label className="permission-option">
+          <ShieldCheck size={17} aria-hidden="true" />
+          <span><strong><UnsavedMark changed={approved !== item.approved} />Approve store access</strong>
+            <small>Allow this console to connect to the Store with its assigned permissions.</small></span>
+          <input type="checkbox" role="switch" disabled={item.revoked} checked={approved}
+            onChange={event => setApproved(event.target.checked)} />
+        </label>
+        {(['catalog.read', 'package.download'] as const).map(permission => {
+          const browse = permission === 'catalog.read';
+          const Icon = browse ? FolderOpen : Download;
+          return <label className="permission-option" key={permission}>
+            <Icon size={17} aria-hidden="true" />
+            <span><strong><UnsavedMark changed={!groupManaged && permissions.includes(permission) !== item.permissions.includes(permission)} />{browse ? 'Browse catalog' : 'Download packages'}</strong>
+              <small>{groupManaged ? `Managed by ${assignedGroups.map(group => group.name).join(', ') || 'access group'}` :
+                browse ? 'View games in the Store.' : 'Download games from the catalog.'}</small></span>
+            <input type="checkbox" role="switch" disabled={groupManaged} checked={effectivePermissions.has(permission)}
+              onChange={event => setPermissions(current => event.target.checked ?
+                [...current, permission] : current.filter(value => value !== permission))} />
+          </label>;
+        })}
+      </fieldset>
+      <label className="field"><span><UnsavedMark changed={!samePermissions(selectedGroups, item.groups)} />Access group</span>
+        <select value={needsGroupChoice ? ':choose' : selectedGroups[0] ?? ''}
+          onChange={event => setSelectedGroups(event.target.value ? [event.target.value] : [])}>
+          {needsGroupChoice && <option value=":choose" disabled>Choose one group or no group</option>}
+          <option value="">No group</option>
+          {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+        </select>
+      </label>
+    {downloadWithoutBrowse && <p className="hint" role="alert">{groupManaged ?
+      'Download requires Browse. Enable Browse in the access group or choose a different group.' :
+      'Download requires Browse. Enable it before saving.'}</p>}
+    <div className="panel-actions"><button className="btn btn-primary btn-small" disabled={busy || item.revoked || needsGroupChoice || downloadWithoutBrowse || !Number.isInteger(speed) || speed < 1 || speed > 10000}
+      onClick={() => save({ name: name.trim(), approved, speedLimitMbps: speed, groups: selectedGroups, permissions })}>Save changes</button></div>
+    </div>
+      </div>
+    </div>
   </div>;
 }
