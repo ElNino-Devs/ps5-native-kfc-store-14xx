@@ -70,9 +70,15 @@ bool package_valid(const PackageInfo &pkg, std::string_view requested) {
 bool base_identity_valid(const PackageInfo &pkg) {
     if (pkg.kind != "base" || pkg.title_id.size() != 9 ||
         (pkg.platform != "PS5" && pkg.platform != "PS4")) return false;
-    const std::string_view prefix = pkg.platform == "PS5" ? "PPSA" : "CUSA";
-    if (!std::string_view(pkg.title_id).starts_with(prefix) ||
-        !std::all_of(pkg.title_id.begin() + 4, pkg.title_id.end(),
+    if (pkg.platform == "PS5") {
+        if (!std::string_view(pkg.title_id).starts_with("PPSA")) return false;
+    } else {
+        if (std::string_view(pkg.title_id).starts_with("PPSA") ||
+            !std::all_of(pkg.title_id.begin(), pkg.title_id.begin() + 4,
+                         [](char c) { return c >= 'A' && c <= 'Z'; }))
+            return false;
+    }
+    if (!std::all_of(pkg.title_id.begin() + 4, pkg.title_id.end(),
                      [](char c) { return c >= '0' && c <= '9'; })) return false;
     // The catalog title and exact package content ID must agree before a
     // later absence probe can influence the same-product admission gate.

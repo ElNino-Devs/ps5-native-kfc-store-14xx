@@ -26,17 +26,27 @@ function showError(message) {
   $("error").hidden = !message;
 }
 
-function addFolder(value = "") {
+function addFolder(entry = "") {
+  const initialPath = typeof entry === "string" ? entry : entry?.path || "";
+  const initialId = typeof entry === "object" && entry ? entry.id || "" : "";
   const row = document.createElement("div");
   row.className = "folder-row";
   const label = document.createElement("label");
   label.textContent = "Package folder";
   const line = document.createElement("div");
   line.className = "folder-actions";
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "folder-name";
+  nameInput.placeholder = "Name (e.g. ps5, ps4)";
+  nameInput.value = initialId;
+  nameInput.maxLength = 40;
+  nameInput.setAttribute("aria-label", "Source name");
   const input = document.createElement("input");
   input.type = "text";
+  input.className = "folder-path";
   input.placeholder = "Choose a folder or paste its path";
-  input.value = value;
+  input.value = initialPath;
   input.required = true;
   input.setAttribute("aria-label", "Package folder path");
   const status = document.createElement("small");
@@ -50,7 +60,7 @@ function addFolder(value = "") {
   const remove = document.createElement("button");
   remove.type = "button"; remove.className = "secondary"; remove.textContent = "Remove";
   remove.addEventListener("click", () => row.remove());
-  line.append(input, browse, check, remove);
+  line.append(nameInput, input, browse, check, remove);
   row.append(label, line, status);
   $("packageFolders").append(row);
   return input;
@@ -64,9 +74,13 @@ async function checkFolder(input, status, scanPackages = false) {
       { path: input.value, scanPackages });
     const empty = scanPackages && result.readable && result.pkgFilesTotal === 0;
     status.classList.add(result.readable && !empty ? "good" : "bad");
+    const breakdown = [];
+    if (result.ps5Packages) breakdown.push(`${result.ps5Packages} PS5`);
+    if (result.ps4Packages) breakdown.push(`${result.ps4Packages} PS4`);
+    const detail = breakdown.length ? ` (${breakdown.join(", ")})` : "";
     status.textContent = !result.readable ? result.message : scanPackages ?
       empty ? "No PKGs found in this folder or its subfolders. Choose a folder that contains your games." :
-        `Found ${result.pkgFilesTotal}${result.pkgFilesTruncated ? "+" : ""} PKG files in this folder and its subfolders.` +
+        `Found ${result.pkgFilesTotal}${result.pkgFilesTruncated ? "+" : ""} PKG files${detail} in this folder and its subfolders.` +
         (result.unreadableDirectories ? ` ${result.unreadableDirectories} subfolders could not be read.` : "") :
       "Folder is readable.";
     if (result.readable) input.value = result.path;
@@ -161,17 +175,20 @@ $("setupForm").addEventListener("submit", async event => {
   event.preventDefault();
   showError("");
   const button = $("finish");
-  const folders = [...document.querySelectorAll(".folder-row input")];
+  const rows = [...document.querySelectorAll(".folder-row")];
   if ($("password").value !== $("confirmPassword").value)
     return showError("The two admin passwords must match.");
-  if (!folders.length) return showError("Choose at least one package folder.");
+  if (!rows.length) return showError("Choose at least one package folder.");
   button.disabled = true;
   button.textContent = "Checking and creating your Store…";
   try {
     const result = await request("/api/setup/complete", {
       password: $("password").value,
       confirmPassword: $("confirmPassword").value,
-      packageDirectories: folders.map(input => input.value.trim()),
+      packageDirectories: rows.map(row => ({
+        id: row.querySelector(".folder-name")?.value.trim() || "",
+        path: row.querySelector(".folder-path")?.value.trim() || ""
+      })),
       artworkDirectory: $("artworkDirectory").value.trim(),
       publicOrigin: $("publicOrigin").value.trim(),
       port: Number($("port").value),

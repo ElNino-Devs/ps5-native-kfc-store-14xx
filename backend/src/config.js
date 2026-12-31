@@ -104,6 +104,7 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   if (typeof openAccess !== "boolean")
     configError("openAccess must be a boolean");
   return {
+    configFile: absolute,
     host, port, origin: origin.origin, adminToken, openAccess,
     dataDirectory,
     adminCredentialsFile: path.join(dataDirectory, "admin-password.json"),
@@ -118,4 +119,4 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   };
 }
 
-module.exports = { loadConfig };
+module.exports = { loadConfig, directoryMap, ID };

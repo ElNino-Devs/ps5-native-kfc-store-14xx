@@ -7,9 +7,9 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { loadConfig } = require("./config");
+const { loadConfig, ID } = require("./config");
 const { passwordRecord } = require("./auth");
-const { walkPkgs } = require("./pkg");
+const { walkPkgs, detectPkgPlatform } = require("./pkg");
 
 const root = path.resolve(__dirname, "..");
 const configFile = () => path.resolve(process.env.NATIVE_STORE_CONFIG ||
@@ -46,6 +46,46 @@ function networkAddresses() {
   return result;
 }
 
+function filesystemRoots() {
+  return process.platform === "win32" ?
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(letter => `${letter}:\\`)
+      .filter(drive => fs.existsSync(drive)) : ["/"];
+}
+
+function normalizeSourceId(rawId, folderPath, usedIds) {
+  let base = "";
+  if (typeof rawId === "string" && rawId.trim()) {
+    base = rawId.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+  if (!base && folderPath) {
+    const leaf = path.basename(folderPath.replace(/[\\/]+$/, ""));
+    const drive = /^([A-Za-z]):/.exec(folderPath);
+    const seed = leaf || (drive ? `drive-${drive[1].toLowerCase()}` : "packages");
+    base = seed.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+  if (!base || !/^[a-z]/.test(base)) base = `src-${base || "packages"}`;
+  base = base.slice(0, 36);
+  let candidate = base;
+  let suffix = 2;
+  while (usedIds.has(candidate) || !ID.test(candidate)) {
+    const tag = String(suffix++);
+    candidate = `${base.slice(0, 40 - tag.length)}${tag}`;
+  }
+  usedIds.add(candidate);
+  return candidate;
+}
+
+async function listSubdirectories(input) {
+  if (typeof input !== "string" || !input.trim() || input.length > 4096)
+    throw Object.assign(new Error("Enter a folder path."), { status: 400 });
+  const directory = path.resolve(input.trim());
+  const entries = (await fsp.readdir(directory, { withFileTypes: true }))
+    .filter(item => item.isDirectory()).map(item => item.name)
+    .sort((a, b) => a.localeCompare(b)).slice(0, 500);
+  return { path: directory, parent: path.dirname(directory), entries };
+}
+
 async function inspectDirectory(input, { scanPackages = false } = {}) {
   if (typeof input !== "string" || !input.trim())
     return { path: "", readable: false, message: "Choose a folder." };
@@ -60,13 +100,22 @@ async function inspectDirectory(input, { scanPackages = false } = {}) {
       message: "Folder is readable. The scanner also checks subfolders." };
     if (scanPackages) {
       let count = 0;
+      let ps5Packages = 0;
+      let ps4Packages = 0;
       let unreadableDirectories = 0;
-      for await (const _file of walkPkgs(directory, 10,
+      for await (const file of walkPkgs(directory, 10,
           () => { unreadableDirectories++; })) {
         count++;
+        if (count <= 1000) {
+          const platform = await detectPkgPlatform(file);
+          if (platform === "PS5") ps5Packages++;
+          else if (platform === "PS4") ps4Packages++;
+        }
         if (count > 1000) break;
       }
       result.pkgFilesTotal = Math.min(count, 1000);
+      result.ps5Packages = ps5Packages;
+      result.ps4Packages = ps4Packages;
       result.pkgFilesTruncated = count > 1000;
       result.unreadableDirectories = unreadableDirectories;
     }
@@ -182,13 +231,12 @@ function startSetup(onComplete, openBrowser) {
         const current = existingSettings();
         const addresses = networkAddresses();
         const port = current.listen?.port || 4178;
-        const roots = process.platform === "win32" ?
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(letter => `${letter}:\\`)
-            .filter(drive => fs.existsSync(drive)) : ["/"];
+        const roots = filesystemRoots();
         return reply(res, 200, { addresses, roots,
           settings: { port, publicOrigin: current.publicOrigin ||
               (addresses[0] ? `http://${addresses[0].address}:${port}` : ""),
-            packageDirectories: (current.packageDirectories || []).map(row => row.path),
+            packageDirectories: (current.packageDirectories || []).map(row =>
+              ({ id: row.id, path: row.path })),
             artworkDirectory: current.artworkDirectories?.[0]?.path || "",
             autoApproveConsoles: current.autoApproveConsoles ?? true,
             defaultSpeedLimitMbps: current.defaultSpeedLimitMbps || 1000 },
@@ -210,13 +258,7 @@ function startSetup(onComplete, openBrowser) {
           { scanPackages: input.scanPackages === true }));
       }
       if (route === "/api/setup/list-directories") {
-        if (typeof input.path !== "string" || input.path.length > 4096)
-          return reply(res, 400, { error: "Enter a folder path." });
-        const directory = path.resolve(input.path);
-        const entries = (await fsp.readdir(directory, { withFileTypes: true }))
-          .filter(item => item.isDirectory()).map(item => item.name)
-          .sort((a, b) => a.localeCompare(b)).slice(0, 500);
-        return reply(res, 200, { path: directory, parent: path.dirname(directory), entries });
+        return reply(res, 200, await listSubdirectories(input.path));
       }
       if (route !== "/api/setup/complete")
         return reply(res, 404, { error: "Not found" });
@@ -231,14 +273,24 @@ function startSetup(onComplete, openBrowser) {
             input.packageDirectories.length > 32)
           throw Object.assign(new Error("Choose at least one package folder."), { status: 400 });
         const packageDirectories = [];
+        const usedIds = new Set();
+        const seenPaths = new Set();
         for (const [index, item] of input.packageDirectories.entries()) {
-          if (typeof item !== "string" || !item.trim() || item.length > 4096)
+          const rawPath = typeof item === "string" ? item : item?.path;
+          const rawId = typeof item === "object" && item ? item.id : "";
+          if (typeof rawPath !== "string" || !rawPath.trim() || rawPath.length > 4096)
             throw Object.assign(new Error("Enter a valid package folder."), { status: 400 });
-          const inspected = await inspectDirectory(item.trim());
+          const inspected = await inspectDirectory(rawPath.trim());
           if (!inspected.readable)
             throw Object.assign(new Error(`Package folder ${index + 1}: ${inspected.message}`), { status: 400 });
-          packageDirectories.push({ id: index ? `packages${index + 1}` : "packages",
-            path: inspected.path });
+          const pathKey = process.platform === "win32" ?
+            inspected.path.toLowerCase() : inspected.path;
+          if (seenPaths.has(pathKey))
+            throw Object.assign(new Error(`Duplicate package folder: ${inspected.path}`), { status: 400 });
+          seenPaths.add(pathKey);
+          const id = rawId ? normalizeSourceId(rawId, inspected.path, usedIds) :
+            normalizeSourceId(index ? `packages${index + 1}` : "packages", inspected.path, usedIds);
+          packageDirectories.push({ id, path: inspected.path });
         }
         let artworkDirectories = [];
         if (input.artworkDirectory) {
@@ -325,4 +377,5 @@ function startSetup(onComplete, openBrowser) {
   return server;
 }
 
-module.exports = { startSetup, setupRequired, inspectDirectory, checkOrigin };
+module.exports = { startSetup, setupRequired, inspectDirectory, checkOrigin,
+  listSubdirectories, filesystemRoots, normalizeSourceId, writePrivate };

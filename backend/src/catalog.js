@@ -139,11 +139,12 @@ function createCatalog(config) {
         const contentId = string(rawPackage.contentId, "content ID", 47);
         const packagePlatform = rawPackage.platform || platform;
         if (!["PS4", "PS5"].includes(packagePlatform)) invalid("Invalid package platform");
-        if (!new RegExp(`^${packagePlatform === "PS5" ? "PPSA" : "CUSA"}\\d{5}$`).test(titleId))
+        const titlePattern = packagePlatform === "PS5" ? /^PPSA\d{5}$/ : /^[A-Z]{4}\d{5}$/;
+        if (!titlePattern.test(titleId))
           invalid("Title ID does not match package platform");
         if (!CONTENT_ID.test(contentId) || contentId[6] !== "-" ||
             contentId[16] !== "_" ||
-            (rawPackage.type === "base" && contentId.slice(7, 16) !== titleId))
+            (rawPackage.type === "base" && contentId.slice(7, 16).toUpperCase() !== titleId))
           invalid("Invalid or mismatched content ID");
         if (Buffer.byteLength(path.basename(file.file), "utf8") > 255)
           invalid("Package filename exceeds the native installer limit");

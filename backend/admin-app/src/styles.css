@@ -17,3 +17,26 @@
 .setup-checks strong{font-size:13px;color:#dbe5fa}.setup-checks code{font:12px ui-monospace,SFMono-Regular,Consolas,monospace;color:#a8c6ff;overflow-wrap:anywhere}
 .setup-checks span,.setup-checks small{font-size:12px;color:#aabbd6;line-height:1.5}
 .download-meter{display:block;width:100%;height:7px;margin-top:8px;accent-color:#80a7ff}.download-rate{color:#d6e8ff;font-weight:800;white-space:nowrap}.download-attention{display:block;color:#f5bd96;margin-top:6px;font-size:11px}
+.source-row{background:#111c2f;border:1px solid #2d3e5a;border-radius:12px;padding:16px;display:grid;gap:10px}
+.source-row-top{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.source-id-field{flex:0 1 180px;margin:0}
+.source-path-field{flex:1 1 320px;margin:0}
+.source-row-actions{display:flex;gap:8px;align-items:center;padding-bottom:3px}
+.source-row-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-height:22px}
+.picker-dialog{width:min(680px,100%);max-height:min(90vh,760px);display:flex;flex-direction:column;box-shadow:0 45px 130px rgba(0,0,0,.6)}
+.picker-path-bar{display:flex;gap:8px;margin-top:14px}
+.picker-path-bar input{flex:1;min-width:0;min-height:38px;border:1px solid rgba(183,201,237,.16);border-radius:9px;background:#0b1425;padding:8px 11px;color:#f6f8ff}
+.picker-list{margin-top:12px;height:280px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:#0b1222;padding:6px;display:flex;flex-direction:column;gap:2px}
+.picker-entry{display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:9px 11px;border:0;border-radius:7px;background:transparent;color:#dce6fa;font-size:13px;font-weight:600}
+.picker-entry:hover{background:rgba(130,160,235,.15)}
+.catalog-toolbar{flex-wrap:wrap}
+.catalog-filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.filter-pills{display:inline-flex;background:#0b1425;border:1px solid #304260;border-radius:9px;padding:3px;gap:3px}
+.filter-pill{border:0;background:transparent;color:#93a4c2;font-size:12px;font-weight:700;padding:6px 11px;border-radius:6px}
+.filter-pill.active{background:rgba(105,145,244,.25);color:#eaf0ff}
+.filter-select{min-height:38px;padding:7px 11px;border:1px solid #425575;border-radius:8px;background:#0b1425;color:#f3f7ff;font-size:12px;font-weight:600}
+.search-box{display:inline-flex;align-items:center;gap:7px}
+.badge-row{display:flex;gap:5px;flex-wrap:wrap}
+.platform-pill{display:inline-flex;padding:3px 7px;border-radius:5px;font-size:10px;font-weight:800;letter-spacing:.04em}
+.platform-pill.platform-ps5{background:rgba(105,145,244,.2);color:#b5cbff}
+.platform-pill.platform-ps4{background:rgba(68,176,220,.2);color:#9ce2ff}

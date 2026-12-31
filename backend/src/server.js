@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
@@ -15,7 +16,8 @@ const { createCampaignArt } = require("./campaign-art");
 const { createAutoCampaignArt } = require("./auto-campaign-art");
 const { applyScanOverrides } = require("./catalog-overrides");
 const { createAuth } = require("./auth");
-const { inspectDirectory, checkOrigin } = require("./setup");
+const { inspectDirectory, checkOrigin, listSubdirectories, filesystemRoots,
+  normalizeSourceId, writePrivate } = require("./setup");
 const { createInstalls } = require("./installs");
 const { createCompatibilityReport } = require("./compatibility-report");
 const { syntheticProductId } = require("./store-ems-projection");
@@ -576,14 +578,135 @@ function createApp(config) {
       return res.end(archive);
     }
     if (route === "/api/admin/setup/status" && method === "GET") {
+      const allPackages = [...catalog.read().packages.values()];
+      const countsByDir = new Map();
+      for (const pkg of allPackages) {
+        const dir = pkg.file?.directory;
+        if (!dir) continue;
+        const entry = countsByDir.get(dir) || { indexedPackages: 0, ps5Packages: 0, ps4Packages: 0 };
+        entry.indexedPackages++;
+        if (pkg.platform === "PS5") entry.ps5Packages++;
+        else if (pkg.platform === "PS4") entry.ps4Packages++;
+        countsByDir.set(dir, entry);
+      }
       const directories = await Promise.all([...config.packageDirectories].map(
-        async ([id, dir]) => ({ id, ...(await inspectDirectory(dir)) })));
+        async ([id, dir]) => ({
+          id, ...(await inspectDirectory(dir)),
+          ...(countsByDir.get(id) || { indexedPackages: 0, ps5Packages: 0, ps4Packages: 0 })
+        })));
       const origin = await checkOrigin(config.origin);
       return send(res, 200, { publicOrigin: config.origin,
         directories, origin,
         scan: scanner?.status() || null,
         games: catalog.read().games.length,
-        packages: catalog.read().packages.size });
+        packages: catalog.read().packages.size,
+        ps5Packages: allPackages.filter(pkg => pkg.platform === "PS5").length,
+        ps4Packages: allPackages.filter(pkg => pkg.platform === "PS4").length });
+    }
+    if (route === "/api/admin/sources" && method === "GET") {
+      const allPackages = [...catalog.read().packages.values()];
+      const countsByDir = new Map();
+      for (const pkg of allPackages) {
+        const dir = pkg.file?.directory;
+        if (!dir) continue;
+        const entry = countsByDir.get(dir) || { indexedPackages: 0, ps5Packages: 0, ps4Packages: 0 };
+        entry.indexedPackages++;
+        if (pkg.platform === "PS5") entry.ps5Packages++;
+        else if (pkg.platform === "PS4") entry.ps4Packages++;
+        countsByDir.set(dir, entry);
+      }
+      const sources = await Promise.all([...config.packageDirectories].map(
+        async ([id, dir]) => ({
+          id, ...(await inspectDirectory(dir)),
+          ...(countsByDir.get(id) || { indexedPackages: 0, ps5Packages: 0, ps4Packages: 0 })
+        })));
+      return send(res, 200, {
+        sources,
+        roots: filesystemRoots(),
+        homeDirectory: os.homedir(),
+        platform: process.platform,
+        scanEnabled: !!scanner
+      });
+    }
+    if (route === "/api/admin/sources/list-directories" && method === "POST") {
+      const input = await body(req);
+      return send(res, 200, await listSubdirectories(input.path));
+    }
+    if (route === "/api/admin/sources/check-directory" && method === "POST") {
+      const input = await body(req);
+      if (typeof input.path !== "string" || input.path.length > 4096)
+        error("Enter a folder path.");
+      return send(res, 200, await inspectDirectory(input.path,
+        { scanPackages: input.scanPackages === true }));
+    }
+    if (route === "/api/admin/sources" && method === "PUT") {
+      if (activeTransfers())
+        error("Wait for active package transfers before changing package folders", 409);
+      const input = await body(req);
+      if (!Array.isArray(input.sources) || input.sources.length < 1 || input.sources.length > 32)
+        error("Configure between 1 and 32 package folders");
+      const usedIds = new Set();
+      const seenPaths = new Set();
+      const nextEntries = [];
+      for (const [index, row] of input.sources.entries()) {
+        if (!row || typeof row !== "object" || typeof row.path !== "string" ||
+            !row.path.trim() || row.path.length > 4096)
+          error(`Source ${index + 1}: enter a valid folder path`);
+        const inspected = await inspectDirectory(row.path.trim());
+        if (!inspected.readable)
+          error(`Source ${index + 1} (${row.path.trim()}): ${inspected.message}`);
+        const pathKey = process.platform === "win32" ?
+          inspected.path.toLowerCase() : inspected.path;
+        if (seenPaths.has(pathKey))
+          error(`Duplicate package folder: ${inspected.path}`);
+        seenPaths.add(pathKey);
+        const id = normalizeSourceId(row.id, inspected.path, usedIds);
+        nextEntries.push({ id, path: inspected.path });
+      }
+      const previousDirectories = new Map(config.packageDirectories);
+      let previousConfigRaw = null;
+      if (config.configFile && fs.existsSync(config.configFile)) {
+        previousConfigRaw = fs.readFileSync(config.configFile, "utf8");
+        const parsed = JSON.parse(previousConfigRaw);
+        const candidate = { ...parsed, packageDirectories: nextEntries };
+        const temporary = `${config.configFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+        try {
+          fs.writeFileSync(temporary, JSON.stringify(candidate, null, 2) + "\n",
+            { flag: "wx", mode: 0o600 });
+          loadConfig(temporary);
+        } finally { fs.rmSync(temporary, { force: true }); }
+        writePrivate(config.configFile, JSON.stringify(candidate, null, 2) + "\n");
+      }
+      config.packageDirectories.clear();
+      for (const entry of nextEntries) config.packageDirectories.set(entry.id, entry.path);
+      let scan = null;
+      if (scanner) {
+        try { scan = await refreshCatalog(true); }
+        catch (cause) {
+          config.packageDirectories.clear();
+          for (const [id, dir] of previousDirectories) config.packageDirectories.set(id, dir);
+          if (config.configFile && previousConfigRaw !== null)
+            writePrivate(config.configFile, previousConfigRaw);
+          throw cause;
+        }
+      }
+      const allPackages = [...catalog.read().packages.values()];
+      const countsByDir = new Map();
+      for (const pkg of allPackages) {
+        const dir = pkg.file?.directory;
+        if (!dir) continue;
+        const entry = countsByDir.get(dir) || { indexedPackages: 0, ps5Packages: 0, ps4Packages: 0 };
+        entry.indexedPackages++;
+        if (pkg.platform === "PS5") entry.ps5Packages++;
+        else if (pkg.platform === "PS4") entry.ps4Packages++;
+        countsByDir.set(dir, entry);
+      }
+      const sources = await Promise.all([...config.packageDirectories].map(
+        async ([id, dir]) => ({
+          id, ...(await inspectDirectory(dir)),
+          ...(countsByDir.get(id) || { indexedPackages: 0, ps5Packages: 0, ps4Packages: 0 })
+        })));
+      return send(res, 200, { sources, scan });
     }
     if (route === "/api/admin/scan" && method === "GET") {
       if (!scanner) error("Automatic package scanning is disabled", 409);

@@ -274,11 +274,18 @@ HelperStatus Ps5HelperClient::status() {
 
 TitlePresence Ps5HelperClient::probe_title(std::string_view title_id,
                                            std::string_view platform) {
-    const std::string_view prefix = platform == "PS5" ? "PPSA" :
-        platform == "PS4" ? "CUSA" : "";
-    if (prefix.empty() || title_id.size() != 9 ||
-        !title_id.starts_with(prefix) ||
-        !std::all_of(title_id.begin() + 4, title_id.end(), [](char ch) {
+    if (title_id.size() != 9) return TitlePresence::unknown;
+    if (platform == "PS5") {
+        if (!title_id.starts_with("PPSA")) return TitlePresence::unknown;
+    } else if (platform == "PS4") {
+        if (title_id.starts_with("PPSA") ||
+            !std::all_of(title_id.begin(), title_id.begin() + 4,
+                         [](char ch) { return ch >= 'A' && ch <= 'Z'; }))
+            return TitlePresence::unknown;
+    } else {
+        return TitlePresence::unknown;
+    }
+    if (!std::all_of(title_id.begin() + 4, title_id.end(), [](char ch) {
             return ch >= '0' && ch <= '9';
         })) return TitlePresence::unknown;
     // Validated title/platform contain no JSON metacharacters. This query is

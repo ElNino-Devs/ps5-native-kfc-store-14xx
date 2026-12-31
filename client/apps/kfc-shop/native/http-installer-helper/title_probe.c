@@ -12,11 +12,16 @@
 #define KFC_METADATA_MAX (64 * 1024)
 
 static int valid_title(const char *id, const char *platform) {
-    if (!id || !platform) return 0;
-    const char *prefix = strcmp(platform, "PS5") == 0 ? "PPSA" :
-                         strcmp(platform, "PS4") == 0 ? "CUSA" : NULL;
-    if (!prefix || strlen(id) != 9 || strncmp(id, prefix, 4) != 0)
+    if (!id || !platform || strlen(id) != 9) return 0;
+    if (strcmp(platform, "PS5") == 0) {
+        if (strncmp(id, "PPSA", 4) != 0) return 0;
+    } else if (strcmp(platform, "PS4") == 0) {
+        if (strncmp(id, "PPSA", 4) == 0) return 0;
+        for (int i = 0; i < 4; i++)
+            if (id[i] < 'A' || id[i] > 'Z') return 0;
+    } else {
         return 0;
+    }
     for (int i = 4; i < 9; i++)
         if (id[i] < '0' || id[i] > '9') return 0;
     return 1;
@@ -210,13 +215,16 @@ struct kfc_title_probe kfc_probe_title(const char *root_prefix,
         if (!read_error && readable_root) result.presence = KFC_TITLE_ABSENT;
         return result;
     }
-    if (read_error || !result.version[0]) return result;
+    if (read_error) return result;
+    /* PS4 titles installed on PS5 store app.pkg under /user/app/<ID>/ while
+     * param.sfo lives under /user/appmeta/<ID>/param.sfo, so check appmeta
+     * and patch locations before requiring a parsed version. */
     const char *patches[] = {
         "/user/patch", "/user/patch0", "/system_data/priv/appmeta",
         "/system_data/priv/appmeta/external", "/user/appmeta"
     };
     const char *patch_suffixes[] = {
-        "sce_sys/", "", "", "patch/"
+        "sce_sys/", "", "patch/"
     };
     for (size_t i = 0; i < sizeof(patches) / sizeof(patches[0]); i++) {
         for (size_t j = 0; j < sizeof(patch_suffixes) / sizeof(patch_suffixes[0]); j++) {
@@ -226,10 +234,11 @@ struct kfc_title_probe kfc_probe_title(const char *root_prefix,
             if (length <= 0 || length >= (int)sizeof(path)) return result;
             int state = metadata_version(path, title_id, ps5, version);
             if (state < 0) return result;
-            if (state == 1 && newer(version, result.version))
+            if (state == 1 && (!result.version[0] || newer(version, result.version)))
                 strcpy(result.version, version);
         }
     }
+    if (!result.version[0]) return result;
     result.presence = KFC_TITLE_INSTALLED;
     return result;
 }

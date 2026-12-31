@@ -8,7 +8,7 @@ const { compareCatalogPackages } = require("./catalog-order");
 
 const MAX_PACKAGES = 1000;
 const CONTENT_ID = /^[\x21-\x7e]{17,47}$/;
-const TITLE_IDS = { PS5: /^PPSA\d{5}$/, PS4: /^CUSA\d{5}$/ };
+const TITLE_IDS = { PS5: /^PPSA\d{5}$/, PS4: /^[A-Z]{4}\d{5}$/ };
 
 function cleanTitle(value, fallback) {
   const title = String(value || "").replace(/[\x00-\x1f\x7f]/g, " ").trim();
@@ -20,7 +20,7 @@ function validPackage(pkg) {
       !CONTENT_ID.test(pkg.contentId) || pkg.contentId[6] !== "-" ||
       pkg.contentId[16] !== "_" || !["base", "update", "dlc"].includes(pkg.kind))
     return false;
-  return pkg.kind !== "base" || pkg.contentId.slice(7, 16) === pkg.titleId;
+  return pkg.kind !== "base" || pkg.contentId.slice(7, 16).toUpperCase() === pkg.titleId;
 }
 
 function packageRecord(ref, pkg, firstSeenAt) {
@@ -131,8 +131,10 @@ function createCatalogScanner(config, seedManifest = null) {
   const maxDepth = Math.max(0, Math.min(32, Number(config.scan?.maxDepth ?? 10)));
   if (!Number.isFinite(settleMs) || settleMs > 86_400_000 ||
       !Number.isInteger(maxDepth)) throw new Error("Invalid catalog scan timing or depth");
-  const roots = [...config.packageDirectories].map(([directory, root]) =>
-    ({ directory, root: path.resolve(root) }));
+  function currentRoots() {
+    return [...config.packageDirectories].map(([directory, root]) =>
+      ({ directory, root: path.resolve(root) }));
+  }
   function seedCache(manifest) {
     const seeded = new Map();
     if (manifest?.version !== 1 || !Array.isArray(manifest.games)) return seeded;
@@ -153,7 +155,8 @@ function createCatalogScanner(config, seedManifest = null) {
           if (game[kind]?.directory === "scanned" &&
               game[kind].file === `${id}-${kind}.png`)
             pkg[`${kind}Url`] = `/api/art/${game[kind].file}`;
-        seeded.set(id, { directory: ref.directory, size: null, mtimeMs: null,
+        const root = path.resolve(config.packageDirectories.get(ref.directory));
+        seeded.set(id, { directory: ref.directory, root, size: null, mtimeMs: null,
           record: packageRecord(ref, pkg,
             Number.isFinite(Date.parse(raw.firstSeenAt)) ? raw.firstSeenAt :
               new Date().toISOString()), pkg });
@@ -175,6 +178,7 @@ function createCatalogScanner(config, seedManifest = null) {
       finishedAt: null, error: "" };
     last = stats;
     await fsp.mkdir(generatedArt, { recursive: true });
+    const roots = currentRoots();
     const next = new Map();
     for (const { directory, root } of roots) {
       const files = [];
@@ -208,7 +212,7 @@ function createCatalogScanner(config, seedManifest = null) {
             stats.skipped++; continue;
           }
           const { full: realFile, stat } = await verifyInside(ref, config.packageDirectories);
-          if (old && !force && old.size === stat.size && old.mtimeMs === stat.mtimeMs) {
+          if (old && !force && old.root === root && old.size === stat.size && old.mtimeMs === stat.mtimeMs) {
             next.set(id, old);
             stats.indexed++;
             continue;
@@ -238,7 +242,7 @@ function createCatalogScanner(config, seedManifest = null) {
             }
             continue;
           }
-          next.set(id, { directory, size: stat.size, mtimeMs: stat.mtimeMs,
+          next.set(id, { directory, root, size: stat.size, mtimeMs: stat.mtimeMs,
             record: packageRecord(ref, pkg,
               old?.record.firstSeenAt || new Date().toISOString()), pkg });
           stats.indexed++;
@@ -253,7 +257,8 @@ function createCatalogScanner(config, seedManifest = null) {
       // packages in that source. Install serving rechecks the file separately.
       if (sourceFailed)
         for (const [id, item] of cache)
-          if (item.directory === directory && !next.has(id)) next.set(id, item);
+          if (item.directory === directory && item.root === root && !next.has(id))
+            next.set(id, item);
     }
     const all = [...next.values()].sort((a, b) =>
       a.record.id.localeCompare(b.record.id));

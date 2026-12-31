@@ -216,6 +216,16 @@ export const api = {
     '/api/admin/login', { method: 'POST', body: json({ password }) }),
   downloadCompatibilityReport,
   setupStatus: () => request<SetupStatus>('/api/admin/setup/status'),
+  sources: () => request<SourcesResponse>('/api/admin/sources'),
+  updateSources: (sources: Array<{ id?: string; path: string }>) =>
+    request<{ sources: PackageSource[]; scan: ScanStatus | null }>('/api/admin/sources',
+      { method: 'PUT', body: json({ sources }) }),
+  listDirectories: (path: string) =>
+    request<{ path: string; parent: string; entries: string[] }>('/api/admin/sources/list-directories',
+      { method: 'POST', body: json({ path }) }),
+  checkDirectory: (path: string, scanPackages = true) =>
+    request<DirectoryCheckResult>('/api/admin/sources/check-directory',
+      { method: 'POST', body: json({ path, scanPackages }) }),
   nativeStoreLayout: () => request<NativeStoreLayoutResponse>('/api/admin/native-store/layout'),
   nativeStoreLayoutHistory: () => request<NativeStoreLayoutHistory>('/api/admin/native-store/layout/history'),
   rollbackNativeStoreLayout: (nativeRevision: number, sourceRevision: number) =>
@@ -284,14 +294,43 @@ export interface ScanStatus {
   startedAt?: string | null;
   finishedAt?: string | null;
 }
+export interface PackageSource {
+  id: string;
+  path: string;
+  readable: boolean;
+  pkgFilesHere?: number;
+  message: string;
+  indexedPackages?: number;
+  ps5Packages?: number;
+  ps4Packages?: number;
+}
+export interface SourcesResponse {
+  sources: PackageSource[];
+  roots: string[];
+  homeDirectory: string;
+  platform: string;
+  scanEnabled: boolean;
+}
+export interface DirectoryCheckResult {
+  path: string;
+  readable: boolean;
+  pkgFilesHere?: number;
+  pkgFilesTotal?: number;
+  ps5Packages?: number;
+  ps4Packages?: number;
+  pkgFilesTruncated?: boolean;
+  unreadableDirectories?: number;
+  message: string;
+}
 export interface SetupStatus {
   publicOrigin: string;
-  directories: Array<{ id: string; path: string; readable: boolean;
-    pkgFilesHere?: number; message: string }>;
+  directories: PackageSource[];
   origin: { reachable: boolean; message: string };
   scan: ScanStatus | null;
   games: number;
   packages: number;
+  ps5Packages?: number;
+  ps4Packages?: number;
 }
 export interface CatalogPackage {
   id: string;
@@ -302,10 +341,12 @@ export interface CatalogPackage {
   sizeBytes?: number;
   contentId?: string;
   titleId?: string;
+  file?: { directory: string; path: string };
 }
 export interface CatalogGame {
   id: string;
   title: string;
+  platform?: string;
   description?: string;
   genres?: string[];
   hidden?: boolean;

@@ -9,6 +9,12 @@ const MAX_METADATA = 1_000_000;
 // The NAS's PS5 Home artwork is 3840x2160 PNG and can be almost 16 MB.
 const MAX_ART = 16 * 1024 * 1024;
 const PNG_MAGIC = Buffer.from("89504e470d0a1a0a", "hex");
+const JPEG_MAGIC = Buffer.from("ffd8ff", "hex");
+const PS4_ENTRY_IDS = {
+  "icon0.png": { primary: 0x1200, range: [0x1200, 0x121f] },
+  "pic1.png": { primary: 0x1220, range: [0x1220, 0x123f] },
+  "pic0.png": { primary: 0x1240, range: [0x1240, 0x125f] }
+};
 
 function stableId(relativePath) {
   return crypto.createHash("sha256").update(relativePath.replaceAll("\\", "/").toLowerCase()).digest("hex").slice(0, 24);
@@ -33,9 +39,17 @@ function nulAscii(value) {
   return value.toString("utf8").split("\0", 1)[0].trim();
 }
 
-function titleIdFrom(value) {
-  const match = String(value || "").match(/(?:PPSA|CUSA)\d{5}/i);
-  return match ? match[0].toUpperCase() : "";
+function titleIdFrom(value, { allowGeneric = false } = {}) {
+  const text = String(value || "");
+  const known = text.match(/(?:PPSA|CUSA)\d{5}/i);
+  if (known) return known[0].toUpperCase();
+  const fromContentId = text.match(/[A-Z0-9]{6}-([A-Z]{4}\d{5})_\d{2}-/i);
+  if (fromContentId) return fromContentId[1].toUpperCase();
+  if (allowGeneric) {
+    const generic = text.trim().match(/^([A-Z]{4}\d{5})$/i);
+    if (generic) return generic[1].toUpperCase();
+  }
+  return "";
 }
 
 function cleanFilename(name) {
@@ -64,7 +78,7 @@ function parseSfo(data) {
     const keyEnd = data.indexOf(0, keyPos);
     if (keyEnd < 0) continue;
     const key = data.subarray(keyPos, keyEnd).toString("utf8");
-    if (format === 0x0204) result[key] = nulAscii(data.subarray(valuePos, valuePos + dataLength));
+    if (format === 0x0204 || format === 0x0004) result[key] = nulAscii(data.subarray(valuePos, valuePos + dataLength));
     else if (format === 0x0404 && dataLength >= 4) result[key] = data.readUInt32LE(valuePos);
   }
   return result;
@@ -106,7 +120,11 @@ function classify(relativePath, platform, meta, signals = {}) {
   if (platform === "PS4") {
     if (category === "gp") return "update";
     if (category === "ac" || category === "al" || category === "addcont") return "dlc";
-    if (["gd", "bd", "gc", "wt"].includes(category)) return "base";
+    if (["gd", "gde", "gdc", "gdd", "gda", "gdo", "bd", "gc", "wt"].includes(category)) return "base";
+    if (!category) {
+      if (signals.cntContentType === 0x1b || signals.cntContentType === 0x1c) return "dlc";
+      if (signals.cntContentType === 0x1e) return "update";
+    }
   }
   if (signals.isLih || (signals.contentFlags & 0x40100000) ||
       signals.hasPlaygoPatch || signals.hasDeltaPatch ||
@@ -125,21 +143,52 @@ function classify(relativePath, platform, meta, signals = {}) {
   return "base";
 }
 
-async function extractArt(handle, entries, containerOffset, fileSize, artDir, id, filename, target) {
-  const entry = entries.find(e => {
+function findArtEntry(entries, filename) {
+  const byName = entries.find(e => {
     const name = e.name.replaceAll("\\", "/").toLowerCase();
     return name === filename || name === `sce_sys/${filename}` ||
       name === `image0/sce_sys/${filename}` || name === `app0/sce_sys/${filename}`;
   });
-  if (!entry || entry.size < 8 || entry.size > MAX_ART) return "";
-  const bytes = await readAt(handle, containerOffset + entry.offset, entry.size, fileSize);
-  if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) return "";
+  if (byName) return byName;
+  const spec = PS4_ENTRY_IDS[filename];
+  if (!spec) return null;
+  return entries.find(e => e.id === spec.primary) ||
+    entries.find(e => e.id >= spec.range[0] && e.id <= spec.range[1]) || null;
+}
+
+function isWebp(bytes) {
+  return bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP";
+}
+
+async function normalizeArtPng(bytes) {
+  if (bytes.subarray(0, 8).equals(PNG_MAGIC)) return bytes;
+  if (!bytes.subarray(0, 3).equals(JPEG_MAGIC) && !isWebp(bytes)) return null;
+  try {
+    const sharp = require("sharp");
+    return await sharp(bytes, { limitInputPixels: 32 * 1024 * 1024, failOn: "error" })
+      .png({ compressionLevel: 6 }).toBuffer();
+  } catch { return null; }
+}
+
+async function extractArt(handle, entries, containerOffset, fileSize, artDir, id, filenames, target) {
+  const list = Array.isArray(filenames) ? filenames : [filenames];
+  let pngBytes = null;
+  for (const filename of list) {
+    const entry = findArtEntry(entries, filename);
+    if (!entry || entry.size < 8 || entry.size > MAX_ART) continue;
+    const bytes = await readAt(handle, containerOffset + entry.offset, entry.size, fileSize);
+    pngBytes = await normalizeArtPng(bytes);
+    if (pngBytes) break;
+  }
+  if (!pngBytes) return "";
   await fsp.mkdir(artDir, { recursive: true });
   const name = `${id}-${target}.png`;
   const destination = path.join(artDir, name);
   const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
   try {
-    await fsp.writeFile(temporary, bytes, { flag: "wx" });
+    await fsp.writeFile(temporary, pngBytes, { flag: "wx" });
     await fsp.rename(temporary, destination);
   } finally { await fsp.rm(temporary, { force: true }); }
   // The path remains stable for existing clients, while the revision query
@@ -210,6 +259,7 @@ async function inspectPkg(fullPath, relativePath, stat, artDir, {
     const signals = {
       isLih: magic === "7f4c4948",
       cntType: cnt.readUInt32BE(4),
+      cntContentType: cnt.readUInt32BE(0x74),
       contentFlags: cnt.readUInt32BE(0x78),
       hasPlaygoPatch: entries.some(e => e.id === 0x1008 || e.name === "app/playgo-chunk.dat"),
       hasDeltaPatch: entries.some(e => e.id === 0x0407 || e.id === 0x0408 ||
@@ -236,20 +286,27 @@ async function inspectPkg(fullPath, relativePath, stat, artDir, {
     } else if (paramSfo && paramSfo.size > 0 && paramSfo.size <= MAX_METADATA) {
       const data = await readAt(handle, containerOffset + paramSfo.offset, paramSfo.size, stat.size);
       meta = parseSfo(data);
-      result.title = meta.TITLE || result.title;
+      result.title = meta.TITLE || meta.TITLE_01 || meta.TITLE_00 || result.title;
       result.description = String(meta.DESCRIPTION || "").trim().slice(0, 5000);
-      result.titleId = titleIdFrom(meta.TITLE_ID) || result.titleId;
+      result.titleId = titleIdFrom(meta.TITLE_ID, { allowGeneric: result.platform === "PS4" }) ||
+        titleIdFrom(meta.CONTENT_ID, { allowGeneric: result.platform === "PS4" }) || result.titleId;
       result.contentId = meta.CONTENT_ID || result.contentId;
-      result.version = String(String(meta.CATEGORY).toLowerCase() === "gp" ?
-        meta.APP_VER || meta.VERSION || "" : meta.VERSION || meta.APP_VER || "");
+      const ps4Category = String(meta.CATEGORY || "").toLowerCase();
+      result.version = String(ps4Category === "gp" ?
+        meta.APP_VER || meta.VERSION || "" :
+        (meta.APP_VER && meta.APP_VER !== "00.00" ? meta.APP_VER : meta.VERSION || meta.APP_VER || ""));
       result.metadataStatus = Object.keys(meta).length ? "parsed" : "filename";
+    } else if (result.platform === "PS4" && result.contentId && result.titleId) {
+      // Many PS4 DLC / unlocker FPKGs (cntContentType 0x1B/0x1C) omit param.sfo
+      // entirely and store identity solely in the CNT header.
+      result.metadataStatus = "parsed";
     }
     result.kind = classify(relativePath, result.platform, meta, signals);
     result.minimumFirmware = firmwareVersion(result.platform, meta);
     if (includeArtwork) {
       result.coverUrl = await extractArt(handle, entries, containerOffset, stat.size, artDir, id, "icon0.png", "cover");
       result.heroUrl = await extractArt(handle, entries, containerOffset, stat.size, artDir, id,
-        result.platform === "PS5" ? "pic0.png" : "pic1.png", "hero");
+        result.platform === "PS5" ? ["pic0.png", "pic1.png"] : ["pic1.png", "pic0.png"], "hero");
     }
     return result;
   } finally {
@@ -276,5 +333,20 @@ async function* walkPkgs(root, maxDepth = 10, onDirectoryError) {
   yield* visit(root, 0);
 }
 
-module.exports = { stableId, inspectPkg, walkPkgs, titleIdFrom, classify, parseSfo,
-  firmwareVersion };
+async function detectPkgPlatform(fullPath) {
+  let handle;
+  try {
+    handle = await fsp.open(fullPath, "r");
+    const header = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(header, 0, 4, 0);
+    if (bytesRead < 4) return "unknown";
+    const magic = header.toString("hex");
+    if (magic === "7f464948" || magic === "7f4c4948") return "PS5";
+    if (magic === "7f434e54") return "PS4";
+    return "unknown";
+  } catch { return "unknown"; }
+  finally { if (handle) await handle.close().catch(() => {}); }
+}
+
+module.exports = { stableId, inspectPkg, walkPkgs, detectPkgPlatform, titleIdFrom,
+  classify, parseSfo, firmwareVersion };

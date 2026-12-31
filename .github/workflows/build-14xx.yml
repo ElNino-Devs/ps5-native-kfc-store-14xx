@@ -230,9 +230,10 @@ jobs:
             PS5 firmware **14.23–14.42** port of [Movinggun/ps5-native-kfc-store](https://github.com/Movinggun/ps5-native-kfc-store).
 
             ### Highlights
+            - **Full PS4 PKG support:** Extracts PS4 cover (`icon0.png`) and hero (`pic1.png` / `pic0.png`) artwork by CNT entry IDs (even without an entry name table, with JPEG/WebP conversion), supports PS4 DLC/unlocker PKGs without `param.sfo`, supports non-`CUSA` PS4 Title IDs (PS2-to-PS4 classics & PS4 homebrew), and fixes PS4 installed-title detection via `/user/appmeta/<ID>/param.sfo` on PS5.
+            - **Multiple package folders (live Sources manager):** Add, browse, check (with PS5/PS4 PKG breakdown), rename, or remove multiple local/drive/NAS PKG folders directly in `/admin` → **Sources** (and First-Run Setup) with live `config.json` persistence and immediate rescanning — no server restart needed. Includes PS5/PS4 and source-folder filters in `/admin` → **Catalog**.
             - **Zero-reboot live source switching:** Switch Store servers anytime from the **KFC Store** PS5 Media tab app (`KFCS00001` / `http://<PS5-IP>:4179/`) — cleanly reloads the resident helper and fetches the new catalog with **no PS5 reboot required**, plus auto-heals stale console identities.
-            - **Passwordless open-download mode:** Admin password is now optional in backend setup (leave blank for open LAN mode — no login wall, instant auto-approved downloads for any PS5, raised enrollment limit).
-            - **Clear loading / wait notifications:** Shows live PS5 notifications from the moment `NativeStore.elf` is sent (*Loading... Please wait* → *Injecting...* → *Hook armed. Loading catalog...* → *Ready! Open PlayStation Store now.*).
+            - **Passwordless open-download mode:** Admin password is optional in backend setup (leave blank for open LAN mode — no login wall, instant auto-approved downloads for any PS5).
             - **Full Windows LAN download speeds & PS5 14.23–14.42 support:** Built with `ps5-payload-dev/sdk` HEAD + **`clang-18` / `lld-18` `crt1.o`**, `1000 Mb/s` default speed (up to `10000 Mb/s` uncapped), and Windows `15.6 ms` timer pacing fix.
 
             ### Quick Start

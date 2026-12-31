@@ -10,9 +10,12 @@ int kfc_cancel_title(const char *content_id, char title_id[10], const char **pla
     for (size_t i = 0; i + 11 < length; i++) {
         if (content_id[i] != '-') continue;
         const char *kind = content_id + i + 1;
-        const char *found = !memcmp(kind, "PPSA", 4) ? "PS5" :
-                            !memcmp(kind, "CUSA", 4) ? "PS4" : NULL;
-        if (!found || kind[9] != '_') continue;
+        if (kind[9] != '_') continue;
+        int letters_ok = 1;
+        for (int idx = 0; idx < 4; idx++)
+            if (kind[idx] < 'A' || kind[idx] > 'Z') letters_ok = 0;
+        if (!letters_ok) continue;
+        const char *found = !memcmp(kind, "PPSA", 4) ? "PS5" : "PS4";
         int valid = 1;
         for (int digit = 4; digit < 9; digit++)
             if (kind[digit] < '0' || kind[digit] > '9') valid = 0;
