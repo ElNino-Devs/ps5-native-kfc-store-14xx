@@ -50,7 +50,7 @@ label:has(input[role="switch"]:enabled) { cursor: pointer; }
   }
   input[role="switch"]::before { transition: margin-inline-start 160ms ease; }
   .console-disclosure { transition: grid-template-rows 180ms ease, opacity 180ms ease; }
-  .editor-dialog, .picker-dialog {
+  .catalog-editor-overlay, .picker-dialog {
     animation: admin-reveal 170ms ease-out;
   }
   @keyframes admin-reveal {

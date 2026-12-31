@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Users, Plus, Trash2, CheckCircle2, X, Database, Download, FileText, FolderOpen, Gamepad2, LayoutDashboard, LoaderCircle, LogOut,
-  RefreshCw, Save, Search, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ChevronDown, Image as ImageIcon, Package, Pencil, EyeOff, Users, Plus, Trash2, CheckCircle2, X, Database, Download, FileText, FolderOpen, Gamepad2, LayoutDashboard, LoaderCircle, LogOut,
+  RefreshCw, Save, Search, Server as ServerIcon, ShieldCheck } from 'lucide-react';
 import { api, ApiError, clearToken, getToken, setToken } from './api';
 import type { CatalogAdmin, CatalogGame, CatalogPackage, ScanStatus,
   SetupStatus, StoreConsole, StoreGroup } from './api';
@@ -64,6 +64,7 @@ export default function App() {
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const historyIndex = useRef<number>(window.history.state?.adminIndex ?? 0);
   const dirtyDrafts = useRef(new Set<string>());
   const [consoleView, setConsoleView] = useState(0);
   const trackDraft = useCallback<TrackDraft>((key, dirty) => {
@@ -100,18 +101,31 @@ export default function App() {
     setError('');
   }
   useEffect(() => {
-    window.addEventListener('popstate', followLocation);
-    return () => window.removeEventListener('popstate', followLocation);
+    window.history.replaceState({ ...window.history.state, adminIndex: historyIndex.current }, '');
+    function onPopState(event: PopStateEvent) {
+      const nextIndex: number = event.state?.adminIndex ?? 0;
+      const undo = historyIndex.current - nextIndex;
+      // A canceled traversal keeps the editor mounted. The return traversal
+      // lands on our current index, so it does not prompt a second time.
+      if (undo && !confirmDiscard()) {
+        window.history.go(undo);
+        return;
+      }
+      historyIndex.current = nextIndex;
+      followLocation();
+    }
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   function followSection(event: React.MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    const path = event.currentTarget.pathname;
-    // Document navigation at the editor boundary lets Back and Forward use
-    // the same native discard prompt as a reload, without rewriting history.
-    if (window.location.pathname !== path && (page === 'consoles' || path === '/admin/consoles')) return;
     event.preventDefault();
-    if (window.location.pathname !== path) window.history.pushState(null, '', path);
+    const path = event.currentTarget.pathname;
+    if (window.location.pathname === path || !confirmDiscard()) return;
+    const nextIndex = historyIndex.current + 1;
+    window.history.pushState({ adminIndex: nextIndex }, '', path);
+    historyIndex.current = nextIndex;
     followLocation();
   }
 
@@ -243,10 +257,10 @@ export default function App() {
           } catch (cause) { setError(message(cause)); } finally { setBusy(false); } }}
           busy={busy} followSection={followSection} />}
         {page === 'sources' && <Sources onSaved={load} reportError={setError} reportNotice={showNotice} />}
-        {page === 'catalog' && catalog && <Catalog catalog={catalog} scanEnabled={scan !== null}
+        {page === 'catalog' && catalog && <Catalog catalog={catalog}
           refresh={refresh} reportError={setError} reportNotice={showNotice} />}
         {page === 'native-store' && <NativeStoreEditor />}
-        {page === 'downloads' && <Downloads />}
+        {page === 'downloads' && <Downloads consoles={consoles} />}
         {page === 'consoles' && <ConsoleAccess key={consoleView} trackDraft={trackDraft} consoles={consoles} groups={groups}
           refresh={refresh} reportError={setError} reportNotice={showNotice} />}
       </main>
@@ -273,72 +287,85 @@ function Overview({ catalog, scan, setup, consoles, onScan, busy, followSection 
   const serverReady = !!foldersReady && !!setup?.origin.reachable;
   const scanProblem = !!setup?.scan && (setup.scan.status === 'error' ||
     !!setup.scan.errors || !!setup.scan.unavailableRoots || !!setup.scan.unreadableDirectories);
-  return <div className="stack"><div className="metric-grid">
-    {[['GAMES', games.length, `${setup?.directories.length ?? 0} source folder${(setup?.directories.length ?? 0) === 1 ? '' : 's'}`],
-      ['PACKAGES', packages, `${ps5Packages} PS5 · ${ps4Packages} PS4`],
-      ['CONSOLES', consoles.length, `${consoles.filter(item => item.approved).length} approved`],
-      ['CATALOG REVISION', catalog?.revision ?? '—', 'Latest published scan']].map(([label, value, detail]) =>
-      <div className="metric-card" key={label}><span>{label}</span><strong>{value}</strong>
-        <small>{detail}</small></div>)}
-  </div><div className="surface-panel panel-pad"><div className="panel-heading">
-      <div><span className="eyebrow">SETUP CHECK</span><h2>{serverReady ? scanProblem ?
-          'Check your package scan' :
-        missingBaseGames ? 'No base games found' :
-        setup!.packages > 0 ? 'Ready for your PS5' :
-          setup!.scan?.pending ? 'Waiting for packages to finish copying' :
-            'Connected — add your packages' : 'Check your connection'}</h2>
-        <p>{serverReady ? scanProblem ?
-          'The server is reachable, but some packages or folders could not be scanned.' :
-          missingBaseGames ?
-            'The selected folders contain only updates or add-ons. Include a folder with base game PKGs so your PS5 Store has games to browse.' :
-            'Your package folders and console address are reachable from this computer.' :
-          'Review the folder and address checks below before opening the Store on your PS5.'}</p></div>
-      <a className="btn btn-soft btn-small" onClick={followSection} href="/admin/sources">
-        <FolderOpen size={15} /> Manage folders</a></div>
-      {setup && <div className="setup-checks">
-        <div><strong>PS5 server address</strong><code>{setup.publicOrigin}</code>
-          <span>{setup.origin.reachable ? '✓ Server responds here' : `⚠ ${setup.origin.message}`}</span></div>
-        {setup.directories.map(item => <div key={item.id}><strong>{item.id}</strong>
-          <code>{item.path}</code><span>{item.readable ?
-            `✓ Readable · ${item.indexedPackages ?? 0} indexed (${item.ps5Packages ?? 0} PS5, ${item.ps4Packages ?? 0} PS4)` :
-            `⚠ ${item.message}`}</span></div>)}
-        <div><strong>Catalog scan</strong><span>{setup.scan ?
-          `${setup.scan.indexed} indexed · ${basePackages} base games · ${setup.scan.pending} settling · ${setup.scan.errors} errors` :
-          'Automatic scanning is off'}</span>
-          {setup.scan?.error && <small>{setup.scan.error}</small>}
-          {setup.scan && setup.scan.pending > 0 &&
-            <small>New files appear after copying finishes and the scanner sees them unchanged.</small>}</div>
-      </div>}
-    </div><div className="surface-panel panel-pad"><div className="panel-heading">
-      <div><span className="eyebrow">MEDIA LIBRARY</span><h2>Package discovery</h2>
-        <p>{scan ? 'Configured folders are scanned automatically. Use Rescan after adding packages.' :
-          'Automatic scanning is disabled. Edit the catalog file to add packages.'}</p></div>
-      {scan && <button className="btn btn-soft btn-small" onClick={() => void onScan()} disabled={busy}>
-        <RefreshCw size={15} /> Rescan folders</button>}</div>
-      <div className="metric-grid" style={{ marginTop: 20, marginBottom: 0 }}>
-        {[['STATUS', scan?.status || 'Unavailable'], ['INDEXED', scan?.indexed ?? '—'],
-          ['PENDING', scan?.pending ?? '—'], ['ERRORS', scan?.errors ?? '—']].map(([label, value]) =>
-          <div className="metric-card" key={label}><span>{label}</span><strong>{value}</strong></div>)}
-      </div>
-    </div><div className="surface-panel panel-pad"><div className="panel-heading">
-      <div><span className="eyebrow">QUICK ACTIONS</span><h2>Manage your Store</h2></div></div>
-      <div className="panel-actions" style={{ marginTop: 16 }}>
-        <a className="btn btn-soft" onClick={followSection} href="/admin/sources"><FolderOpen size={16} /> Manage folders</a>
-        <a className="btn btn-soft" onClick={followSection} href="/admin/catalog"><Gamepad2 size={16} /> Edit catalog</a>
-        <a className="btn btn-soft" onClick={followSection} href="/admin/native-store"><LayoutDashboard size={16} /> Edit layout</a>
-        <a className="btn btn-soft" onClick={followSection} href="/admin/consoles"><Ps5Console size={16} aria-hidden="true" /> Manage consoles</a>
-      </div>
-    </div></div>;
+  const statusTitle = !setup ? 'Setup status unavailable' : !serverReady ? 'Check your connection' :
+    scanProblem ? 'Check your package scan' : missingBaseGames ? 'No base games found' :
+    setup.packages > 0 ? 'Ready for your PS5' : setup.scan?.pending ? 'Waiting for files to finish copying' :
+    'Ready to add packages';
+  const StatusIcon = serverReady && !scanProblem && !missingBaseGames ? CheckCircle2 : AlertCircle;
+  return <div className="overview">
+    <dl className="overview-metrics surface-panel" aria-label="Store totals">
+      {[
+        { label: 'Games', icon: Gamepad2, value: games.length, detail: setup ?
+          `${setup.directories.length} source folder${setup.directories.length === 1 ? '' : 's'}` : 'In the catalog' },
+        { label: 'Packages', icon: Package, value: packages, detail: `${ps5Packages} PS5 · ${ps4Packages} PS4` },
+        { label: 'Consoles', icon: Ps5Console, value: consoles.length, detail: `${consoles.filter(item => item.approved && !item.revoked).length} approved` },
+        { label: 'Catalog revision', icon: Database, value: catalog?.revision ?? '—', detail: 'Published version' },
+      ].map(({ label, icon: Icon, value, detail }) => <div key={label}>
+        <dt><Icon size={16} aria-hidden="true" />{label}</dt>
+        <dd><strong>{value}</strong><small>{detail}</small></dd>
+      </div>)}
+    </dl>
+    <div className="overview-panels">
+      <section className="surface-panel overview-panel">
+        <h2><ServerIcon size={17} aria-hidden="true" />Server and folders</h2>
+        <div className="overview-readiness" data-ready={StatusIcon === CheckCircle2}>
+          <StatusIcon size={16} aria-hidden="true" /><strong>{statusTitle}</strong>
+        </div>
+        {missingBaseGames && <p>Add a folder with base game packages. The current catalog contains only updates or add-ons.</p>}
+        {setup && <ul className="overview-checks">
+          <li><div><strong>PS5 server address</strong><code>{setup.publicOrigin}</code></div>
+            <small>{setup.origin.reachable ? 'Reachable' : setup.origin.message}</small></li>
+          {setup.directories.map(item => <li key={item.id}>
+            <div><strong>{item.id}</strong><code>{item.path}</code></div>
+            <small>{item.readable ? `Readable · ${item.indexedPackages ?? 0} indexed (${item.ps5Packages ?? 0} PS5, ${item.ps4Packages ?? 0} PS4)` : item.message}</small>
+          </li>)}
+        </ul>}
+      </section>
+      <section className="surface-panel overview-panel">
+        <div className="overview-panel-head"><h2><Search size={17} aria-hidden="true" />Package discovery</h2>
+          {scan && <button className="btn btn-soft btn-small" onClick={() => void onScan()} disabled={busy}>
+            <RefreshCw size={14} />Rescan folders</button>}
+        </div>
+        <p>{scan ? 'Package folders and their subfolders are scanned automatically.' :
+          'Automatic scanning is off. Edit the catalog file to add packages.'}</p>
+        <dl className="overview-scan">{[
+          ['Scan status', scan?.status ?? 'Unavailable'], ['Indexed packages', scan?.indexed ?? '—'],
+          ['Base games', basePackages], ['Pending files', scan?.pending ?? '—'], ['Errors', scan?.errors ?? '—'],
+        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        {setup?.scan?.error && <p className="download-attention">{setup.scan.error}</p>}
+        {!!setup?.scan?.pending && <p>Pending files appear after copying finishes and their sizes settle.</p>}
+      </section>
+    </div>
+    <nav className="surface-panel overview-panel" aria-label="Store shortcuts">
+      <h2><LayoutDashboard size={17} aria-hidden="true" />Manage your Store</h2>
+      <div className="overview-links">{[
+        { title: 'Manage folders', page: 'sources', icon: FolderOpen },
+        { title: 'Edit catalog', page: 'catalog', icon: Gamepad2 },
+        { title: 'Edit layout', page: 'native-store', icon: LayoutDashboard },
+        { title: 'Manage consoles', page: 'consoles', icon: Ps5Console },
+      ].map(({ title, page, icon: Icon }) => <a key={page} className="btn btn-soft btn-small"
+        href={`/admin/${page}`} onClick={followSection}><Icon size={15} aria-hidden="true" />{title}</a>)}</div>
+    </nav>
+  </div>;
 }
 
-function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
-  catalog: CatalogAdmin; scanEnabled: boolean; refresh: () => Promise<void>;
+const GAMES_PER_PAGE = 10;
+
+function Catalog({ catalog, refresh, reportNotice }: {
+  catalog: CatalogAdmin; refresh: () => Promise<void>;
   reportError: (text: string) => void; reportNotice: (text: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [gamePage, setGamePage] = useState(1);
   const [platformFilter, setPlatformFilter] = useState<'ALL' | 'PS5' | 'PS4'>('ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [selected, setSelected] = useState<CatalogGame | null>(null);
+  const [editorSection, setEditorSection] = useState<'details' | 'packages'>('details');
+  const [editorError, setEditorError] = useState('');
+  const [artworkExpanded, setArtworkExpanded] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
   const [packageEdit, setPackageEdit] = useState<CatalogPackage | null>(null);
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState('');
@@ -357,12 +384,42 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
   useEffect(() => {
     if (!selected) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setSelected(null); setPackageEdit(null); }
+      if (event.key === 'Escape') setClosing(true);
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(document.querySelectorAll<HTMLElement>(
+        '#catalog-editor :is(button,input,select,textarea,summary):not(:disabled)'
+      )).filter(control => !control.closest('[inert]') && control.getClientRects().length > 0);
+      const first = controls[0], last = controls.at(-1);
+      const target = event.shiftKey ? last : first;
+      if (target && (document.activeElement === (event.shiftKey ? first : last) ||
+          (event.shiftKey && document.activeElement?.id === 'catalog-editor'))) {
+        event.preventDefault(); target.focus();
+      }
     };
     document.addEventListener('keydown', close);
     document.getElementById('catalog-editor')?.focus();
-    return () => document.removeEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('keydown', close);
+      openerRef.current?.focus({ preventScroll: true });
+    };
   }, [selected?.id]);
+  useEffect(() => {
+    if (!closing) return;
+    function finish() {
+      setSelected(null);
+      setPackageEdit(null);
+      setClosing(false);
+    }
+    const overlay = overlayRef.current;
+    if (!overlay || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      finish();
+      return;
+    }
+    const fade = overlay.animate([{ opacity: getComputedStyle(overlay).opacity }, { opacity: 0 }],
+      { duration: 160, easing: 'ease-out', fill: 'forwards' });
+    fade.onfinish = finish;
+    return () => fade.cancel();
+  }, [closing]);
   useEffect(() => { let live = true; void api.nativeStoreLayout().then(result => {
     if (live) setArtMap(new Map(result.products.filter(product => product.packageId)
       .map(product => [product.packageId!, product.coverUrl || product.tileUrl])));
@@ -385,7 +442,12 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
     return !query || `${game.title} ${game.id} ${game.packages.map(pkg => pkg.title).join(' ')}`
       .toLowerCase().includes(query.toLowerCase());
   });
+  const pageCount = Math.max(1, Math.ceil(games.length / GAMES_PER_PAGE));
+  const currentPage = Math.min(gamePage, pageCount);
+  const start = (currentPage - 1) * GAMES_PER_PAGE;
+  const visibleGames = games.slice(start, start + GAMES_PER_PAGE);
   function open(game: CatalogGame) {
+    setEditorSection('details'); setArtworkExpanded(false); setEditorError('');
     setSelected(game); setPackageEdit(null); setTitle(game.title);
     setDescription(game.description || ''); setGenres((game.genres || []).join(', '));
     setHidden(!!game.hidden); setCoverDirectory(game.cover?.directory || '');
@@ -394,7 +456,7 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
   }
   async function saveGame(event: React.FormEvent) {
     event.preventDefault(); if (!selected) return;
-    setBusy(true); reportError('');
+    setBusy(true); setEditorError('');
     try {
       const updated = structuredClone(catalog.catalog);
       const game = updated.games.find(item => item.id === selected.id);
@@ -408,8 +470,8 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
       game.hero = heroDirectory && heroFile.trim() ?
         { directory: heroDirectory, file: heroFile.trim() } : detected?.hero ?? selected.hero ?? null;
       await api.updateCatalog(catalog.revision, updated);
-      await refresh(); setSelected(null); reportNotice(`${game.title} saved.`);
-    } catch (cause) { reportError(message(cause)); } finally { setBusy(false); }
+      await refresh(); setClosing(true); reportNotice(`${game.title} saved.`);
+    } catch (cause) { setEditorError(message(cause)); } finally { setBusy(false); }
   }
   function openPackage(pkg: CatalogPackage, game: CatalogGame) {
     setPackageEdit(pkg); setPkgType(pkg.type); setPkgTitle(pkg.title);
@@ -418,43 +480,46 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
   }
   async function savePackage(event: React.FormEvent) {
     event.preventDefault(); if (!packageEdit) return;
-    setBusy(true); reportError('');
+    setBusy(true); setEditorError('');
     try {
       await api.updatePackage(packageEdit.id, { type: pkgType, title: pkgTitle.trim(), gameId: pkgGameId.trim() });
-      await refresh(); setPackageEdit(null); setSelected(null);
+      await refresh(); setClosing(true);
       reportNotice('Package correction saved.');
-    } catch (cause) { reportError(message(cause)); } finally { setBusy(false); }
+    } catch (cause) { setEditorError(message(cause)); } finally { setBusy(false); }
   }
+  const coverUrl = selected ? gameArt(selected, artMap) : '';
   return <div className="stack">
-    <div className="toolbar catalog-toolbar"><span className="muted">{games.length} of {catalog.catalog.games.length} games</span>
-      <div className="catalog-filters">
+    <section className="surface-panel" aria-labelledby="catalog-library-title">
+      <div className="toolbar catalog-toolbar">
+        <h2 id="catalog-library-title"><Gamepad2 size={18} aria-hidden="true" />Game library</h2>
+        <div className="catalog-filters">
+          <label className="search-box"><Search size={16} aria-hidden="true" />
+            <input type="search" aria-label="Search games or packages" placeholder="Search games or packages"
+              value={query} onChange={event => { setQuery(event.target.value); setGamePage(1); }} /></label>
         <div className="filter-pills" role="group" aria-label="Platform filter">
           {(['ALL', 'PS5', 'PS4'] as const).map(item => (
             <button key={item} type="button"
               className={`filter-pill${platformFilter === item ? ' active' : ''}`}
-              onClick={() => setPlatformFilter(item)}>{item === 'ALL' ? 'All platforms' : item}</button>
+              aria-pressed={platformFilter === item} onClick={() => { setPlatformFilter(item); setGamePage(1); }}>{item === 'ALL' ? 'All platforms' : item}</button>
           ))}
         </div>
         {sourceIds.length > 1 && (
-          <select aria-label="Source folder filter" className="filter-select"
-            value={sourceFilter} onChange={event => setSourceFilter(event.target.value)}>
+          <div className="folder-filter"><select aria-label="Source folder filter" className="filter-select"
+            value={sourceFilter} onChange={event => { setSourceFilter(event.target.value); setGamePage(1); }}>
             <option value="ALL">All folders</option>
             {sourceIds.map(id => <option key={id} value={id}>{id}</option>)}
-          </select>
+          </select><ChevronDown size={14} aria-hidden="true" /></div>
         )}
-        <label className="search-box"><Search size={16} /> <input type="search" placeholder="Search games or packages"
-          value={query} onChange={event => setQuery(event.target.value)} /></label>
+        </div>
       </div>
-    </div>
-    <div className="surface-panel"><div className="panel-pad panel-heading"><div>
-      <span className="eyebrow">CATALOG</span><h2>Discovered games</h2>
-      <p>{scanEnabled ? 'PS5 and PS4 titles from your configured media folders.' :
-        'Titles and packages from your catalog file.'}</p></div></div>
       <div className="table-scroll"><table><thead><tr><th>GAME</th><th>PLATFORM</th><th>SOURCE</th><th>PACKAGES</th><th>STATUS</th><th></th></tr></thead>
-        <tbody>{games.map(game => {
+        <tbody>{visibleGames.map(game => {
           const platforms = [...new Set(game.packages.map(pkg => pkg.platform || game.platform || 'PS5'))];
           const dirs = [...new Set(game.packages.map(pkg => pkg.file?.directory).filter(Boolean))];
-          return <tr key={game.id}><td><div className="table-game">
+          return <tr key={game.id} className="editable-game" onClick={event => {
+            openerRef.current = event.currentTarget.querySelector('button');
+            open(game);
+          }}><td><div className="table-game">
             {gameArt(game, artMap) && <img src={gameArt(game, artMap)} alt="" />}
             <div><strong>{game.title}</strong><small>{game.id}</small></div></div></td>
             <td><div className="badge-row">{platforms.map(p => (
@@ -463,26 +528,56 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
             <td><span className="muted">{dirs.join(', ') || '—'}</span></td>
             <td>{game.packages.length}</td><td><span className={`status-pill${game.hidden ? '' : ' status-ok'}`}>
               {game.hidden ? 'Hidden' : 'Visible'}</span></td><td>
-              <button className="table-action" onClick={() => open(game)}>Edit game</button></td></tr>;
+              <button className="table-action" type="button" aria-label={`Edit ${game.title}`} aria-haspopup="dialog">Edit game</button></td></tr>;
         })}</tbody>
-      </table>{!games.length && <div className="empty">No matching games.</div>}</div></div>
-    {selected && <div className="editor-overlay" onMouseDown={event => {
-      if (event.target === event.currentTarget) { setSelected(null); setPackageEdit(null); }
-    }}><div className="surface-panel panel-pad editor-dialog" id="catalog-editor"
+      </table>{!games.length && <div className="empty">No matching games.</div>}</div>
+      {games.length > 0 && <div className="catalog-page-footer">
+        <span className="muted" role="status">{start + 1}–{start + visibleGames.length} of {games.length} {games.length === 1 ? 'game' : 'games'}</span>
+        {pageCount > 1 && <nav aria-label="Game library pages">
+          <button type="button" className="btn btn-soft btn-small" disabled={currentPage === 1}
+            onClick={() => setGamePage(currentPage - 1)}>Previous</button>
+          <span>Page {currentPage} of {pageCount}</span>
+          <button type="button" className="btn btn-soft btn-small" disabled={currentPage === pageCount}
+            onClick={() => setGamePage(currentPage + 1)}>Next</button>
+        </nav>}
+      </div>}
+    </section>
+    {selected && <div ref={overlayRef} className="editor-overlay catalog-editor-overlay" onMouseDown={event => {
+      if (event.target === event.currentTarget) setClosing(true);
+    }}><div className="surface-panel editor-dialog game-editor" id="catalog-editor" inert={closing}
       role="dialog" aria-modal="true" aria-label={`Edit ${selected.title}`} tabIndex={-1}>
-      <div className="panel-heading"><div>
-      <span className="eyebrow">GAME DETAILS</span><h2>{selected.title}</h2>
-      <p>Changes to game metadata appear in the next Store catalog load.</p></div>
-      <button className="btn btn-soft btn-small" onClick={() => { setSelected(null); setPackageEdit(null); }}>Close</button></div>
-      <form onSubmit={event => void saveGame(event)} className="stack" style={{ marginTop: 18 }}>
+      <header className="game-editor-header">
+        <div className="game-editor-cover">{coverUrl ? <img src={coverUrl} alt="" /> : <Gamepad2 size={26} />}</div>
+        <div className="game-editor-identity"><h2>{selected.title}</h2>
+          <small>{[selected.platform, selected.id].filter(Boolean).join(' · ')}</small></div>
+        <button type="button" className="game-editor-close" aria-label="Close game editor"
+          onClick={() => setClosing(true)}><X size={18} /></button>
+      </header>
+      <div className="game-editor-nav" role="group" aria-label="Game editor sections">
+        <button type="button" aria-pressed={editorSection === 'details'} onClick={() => setEditorSection('details')}>
+          <Pencil size={14} />Game details</button>
+        <button type="button" aria-pressed={editorSection === 'packages'} onClick={() => setEditorSection('packages')}>
+          <Package size={15} />Packages <span>{selected.packages.length}</span></button>
+      </div>
+      {editorError && <p className="alert" role="alert">{editorError}</p>}
+      <div className="game-editor-scroll">
+      <form hidden={editorSection !== 'details'} id="game-metadata" onSubmit={event => void saveGame(event)}>
         <div className="form-grid"><label className="field"><span>Game title</span><input value={title} required
           onChange={event => setTitle(event.target.value)} /></label>
-          <label className="field"><span>Genres, separated by commas</span><input value={genres}
+          <label className="field"><span>Genres <small>(comma-separated)</small></span><input value={genres}
             onChange={event => setGenres(event.target.value)} /></label></div>
         <label className="field"><span>Description</span><textarea value={description}
           onChange={event => setDescription(event.target.value)} /></label>
-        <label className="check-line"><input type="checkbox" role="switch" checked={hidden}
-          onChange={event => setHidden(event.target.checked)} /> Hide this game from the Store</label>
+        <label className="game-visibility"><EyeOff size={16} /><span>Hide from Store</span>
+          <input type="checkbox" role="switch" checked={hidden} onChange={event => setHidden(event.target.checked)} /></label>
+        <div className="game-art-settings">
+          <button type="button" aria-expanded={artworkExpanded} aria-controls="game-art-fields"
+            onClick={() => setArtworkExpanded(open => !open)}>
+            <ImageIcon size={16} aria-hidden="true" />Artwork settings
+            <span aria-hidden="true">{artworkExpanded ? '▾' : '▸'}</span>
+          </button>
+          <div className="console-disclosure" id="game-art-fields" inert={!artworkExpanded}>
+            <div className="console-disclosure-clip">
         <div className="form-grid"><label className="field"><span>Cover artwork folder</span>
           <select value={coverDirectory} onChange={event => setCoverDirectory(event.target.value)}>
             <option value="">Detected artwork</option>{catalog.artworkRoots.map(root => <option key={root}>{root}</option>)}</select></label>
@@ -493,14 +588,19 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
               <option value="">Detected artwork</option>{catalog.artworkRoots.map(root => <option key={root}>{root}</option>)}</select></label>
           <label className="field"><span>Hero file</span><input value={heroFile} placeholder="Optional image file"
             onChange={event => setHeroFile(event.target.value)} /></label></div>
-        <div className="panel-actions"><button className="btn btn-primary btn-small" disabled={busy} type="submit">
-          <Save size={15} /> Save game</button></div>
+            </div>
+          </div>
+        </div>
       </form>
-      <div className="toolbar"><h3>Packages</h3><span className="muted">{selected.packages.length} detected</span></div>
-      <div className="list-grid">{selected.packages.map(pkg => <div className="list-card" key={pkg.id}>
-        <h3>{pkg.title}</h3><small>{pkg.type.toUpperCase()} · {pkg.platform || selected.platform || 'PS5'} · {size(pkg.sizeBytes)}{pkg.file?.directory ? ` · ${pkg.file.directory}` : ''}</small>
-        <div className="panel-actions" style={{ marginTop: 12 }}><button className="btn btn-soft btn-small"
-          onClick={() => openPackage(pkg, selected)}>Correct package</button></div></div>)}</div>
+      {editorSection === 'packages' && <div>
+        {!selected.packages.length && <p className="muted">No packages for this game.</p>}
+        <div className="game-package-list">{selected.packages.map(pkg => <div className="game-package-row" key={pkg.id}>
+          <Package size={16} aria-hidden="true" />
+          <div><strong>{pkg.title}</strong><small>{[pkg.type === 'base' ? 'Base game' : pkg.type === 'update' ? 'Update' : 'Add-on',
+            pkg.platform || selected.platform, size(pkg.sizeBytes), pkg.file?.directory].filter(Boolean).join(' · ')}</small></div>
+          <button className="btn btn-soft btn-small" onClick={() => openPackage(pkg, selected)}
+            aria-label={`Edit package ${pkg.title}`}><Pencil size={13} />Edit</button>
+        </div>)}</div>
       {packageEdit && <form className="surface-panel panel-pad stack" id="package-editor" style={{ marginTop: 16 }}
         onSubmit={event => void savePackage(event)}><h3>Correct package</h3>
         <div className="form-grid"><label className="field"><span>Package type</span><select value={pkgType}
@@ -513,7 +613,13 @@ function Catalog({ catalog, scanEnabled, refresh, reportError, reportNotice }: {
             onChange={event => setPkgGameId(event.target.value)} /></label></div>
         <div className="panel-actions"><button className="btn btn-primary btn-small" disabled={busy} type="submit">Save package</button>
           <button className="btn btn-soft btn-small" type="button" onClick={() => setPackageEdit(null)}>Cancel</button></div>
-      </form>}
+      </form>}</div>}
+      </div>
+      {editorSection === 'details' && <footer className="game-editor-footer">
+        <button className="btn btn-soft btn-small" type="button" onClick={() => setClosing(true)}>Cancel</button>
+        <button className="btn btn-primary btn-small" disabled={busy} form="game-metadata" type="submit">
+          <Save size={15} />{busy ? 'Saving…' : 'Save game'}</button>
+      </footer>}
     </div></div>}
   </div>;
 }

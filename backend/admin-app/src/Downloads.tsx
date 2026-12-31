@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from './api';
-import type { AdminInstall } from './api';
+import type { AdminInstall, StoreConsole } from './api';
+
+const shortConsoleId = (id: string) => id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
 
 const amount = (bytes: number) => bytes >= 1_000_000_000 ?
   `${(bytes / 1_000_000_000).toFixed(2)} GB` :
@@ -16,7 +18,10 @@ const phaseLabel: Record<AdminInstall['phase'], string> = {
   failed: 'Failed', canceled: 'Canceled',
 };
 
-export default function Downloads() {
+export default function Downloads({ consoles }: { consoles: StoreConsole[] }) {
+  const consoleNames = useMemo(() => new Map(
+    consoles.map(console => [console.consoleId, console.name])
+  ), [consoles]);
   const [items, setItems] = useState<AdminInstall[]>([]);
   const [error, setError] = useState('');
   const [cancelError, setCancelError] = useState('');
@@ -64,9 +69,12 @@ export default function Downloads() {
     {!items.length ? <div className="empty">No installs have been started from this Store.</div> :
       <div className="table-scroll"><table><thead><tr><th>PACKAGE</th><th>STATUS</th>
         <th>TRANSFERRED</th><th>SPEED</th><th>ACTION</th></tr></thead><tbody>
-        {items.map(item => <tr key={item.id}><td><div className="table-game">
-          <span><strong>{item.name}</strong><small>{item.platform} · Console {item.consoleId}</small></span>
-        </div></td><td><span className={`status-pill${item.phase === 'submitted' ? ' status-ok' : ''}`}>
+        {items.map(item => <tr key={item.id}><td>
+          <div className="download-identity" title={[item.name, item.platform, consoleNames.get(item.consoleId), item.consoleId].filter(Boolean).join(' · ')}>
+            <strong>{item.name}</strong>
+            <small>{[item.platform, consoleNames.get(item.consoleId), shortConsoleId(item.consoleId)].filter(Boolean).join(' · ')}</small>
+          </div>
+        </td><td><span className={`status-pill${item.phase === 'submitted' ? ' status-ok' : ''}`}>
           {phaseLabel[item.phase] || item.phase}</span>{item.stalled &&
           <small className="download-attention">No recent progress</small>}{item.error &&
           <small className="download-attention">{item.error}</small>}</td>
